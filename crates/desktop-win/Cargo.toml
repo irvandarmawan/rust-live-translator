@@ -1,0 +1,22 @@
+[package]
+name = "desktop-win"
+version = "0.1.0"
+edition = "2021"
+description = "Aplikasi desktop (Windows) — overlay subtitle transparan di atas jendela lain."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+core-engine = { path = "../core-engine" }
+cpal = "0.15"
+eframe = "0.29"
+crossbeam-channel = { workspace = true }
+anyhow = { workspace = true }
+
+[features]
+default = []
+# Whisper + akselerasi GPU Vulkan (butuh Vulkan SDK saat build).
+vulkan = ["core-engine/whisper-vulkan"]
+# STT SenseVoice (sherpa-rs + ONNX Runtime).
+sensevoice = ["core-engine/sensevoice"]
+# Terjemahan lokal CTranslate2 (tanpa model → mock).
+local-translate = ["core-engine/local-translate"]

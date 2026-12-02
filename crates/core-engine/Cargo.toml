@@ -1,0 +1,45 @@
+[package]
+name = "core-engine"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "Mesin inti penerjemah audio-ke-teks realtime 100% offline (audio, VAD, STT, translate, pipeline)."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# --- Wajib (selalu dibutuhkan) ---------------------------------------------
+crossbeam-channel = { workspace = true }
+ringbuf = { workspace = true }
+thiserror = { workspace = true }
+rubato = { workspace = true }
+# ONNX Runtime (ort) — dipakai backend Silero VAD v5. `load-dynamic` memuat
+# `onnxruntime.dll/.so` saat runtime, sehingga tidak ada langkah link native yang
+# rumit saat fitur AI belum diaktifkan.
+ort = { workspace = true, optional = true }
+
+# --- Backend AI opsional ----------------------------------------------------
+whisper-rs = { workspace = true, optional = true }
+sherpa-rs = { workspace = true, optional = true }
+ct2rs = { workspace = true, optional = true }
+
+[features]
+# Default: pipeline bisa diuji penuh tanpa model (mock STT & translator).
+default = ["mock-ai"]
+
+# Tanpa model: STT/terjemahan memakai implementasi dummy.
+mock-ai = []
+
+# Silero VAD v5 via ONNX Runtime. Bila tidak aktif, VAD memakai fallback
+# energy-based.
+onnx-vad = ["dep:ort"]
+
+# STT Whisper (CPU) via whisper-rs.
+whisper = ["dep:whisper-rs"]
+# STT Whisper + akselerasi GPU Vulkan (Windows/Linux).
+whisper-vulkan = ["whisper", "whisper-rs/vulkan"]
+
+# STT SenseVoice via sherpa-rs (sekaligus menyediakan Silero VAD ONNX).
+sensevoice = ["dep:sherpa-rs", "dep:ort"]
+
+# Terjemahan lokal via CTranslate2.
+local-translate = ["dep:ct2rs"]

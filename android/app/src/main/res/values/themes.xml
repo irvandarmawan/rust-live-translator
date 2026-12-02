@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Tema turunan Material3 (dari com.google.android.material). -->
+    <style name="Theme.LiveTranslator" parent="Theme.Material3.DayNight.NoActionBar" />
+</resources>

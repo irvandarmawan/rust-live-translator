@@ -1,0 +1,25 @@
+[package]
+name = "android-ffi"
+version = "0.1.0"
+edition = "2021"
+description = "Jembatan UniFFI (Kotlin) untuk mesin penerjemah offline di Android."
+license = "MIT OR Apache-2.0"
+
+[lib]
+# `cdylib` → `libandroid_ffi.so` untuk dipanggil Kotlin via UniFFI/JNA.
+# `rlib`    → agar unit test Rust tetap bisa meng-import crate ini.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+core-engine = { path = "../core-engine" }
+uniffi = "0.28"
+thiserror = { workspace = true }
+
+[features]
+default = []
+# STT SenseVoice (sherpa-rs + ONNX Runtime), cocok untuk perangkat mobile.
+sensevoice = ["core-engine/sensevoice"]
+# STT Whisper (CPU).
+whisper = ["core-engine/whisper"]
+# Terjemahan lokal CTranslate2 (tanpa model → mock).
+local-translate = ["core-engine/local-translate"]

@@ -1,0 +1,17 @@
+# Build artifacts
+target/
+**/target/
+
+# File model AI (unduh manual, terlalu besar untuk di-commit)
+models/*.bin
+models/*.onnx
+
+# Library native yang dihasilkan untuk Android / FFI
+*.so
+
+# Android Gradle build
+android/.gradle/
+android/app/build/
+
+# OS-specific
+.DS_Store
