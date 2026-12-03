@@ -27,7 +27,7 @@ rubato = "0.15"
 ort = "2.0.0-rc.9"
 
 # Backend AI (opsional, diaktifkan lewat feature per-crate).
-whisper-rs = "0.13"
+whisper-rs = "0.16"
 sherpa-rs = "0.6"
 ct2rs = "0.9"
 

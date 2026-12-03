@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Balon ucapan putih + titik merah: simbol terjemahan/subtitle -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,28 C41.3,28 31,36.5 31,47 C31,52.4 33.9,57.3 38.5,60.9 L36.4,70 L46.9,64.6 C49.2,65.2 51.6,65.5 54,65.5 C66.7,65.5 77,57 77,46.7 C77,36.5 66.7,28 54,28 Z" />
+    <path
+        android:fillColor="#E60000"
+        android:pathData="M54,47 m-6,0 a6,6 0 1,1 12,0 a6,6 0 1,1 -12,0" />
+</vector>

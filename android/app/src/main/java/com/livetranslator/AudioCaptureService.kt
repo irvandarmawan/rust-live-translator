@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.app.Activity
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -51,6 +52,11 @@ class AudioCaptureService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var captureJob: Job? = null
     private var pollJob: Job? = null
+    private val translatorHelper = TranslatorHelper(serviceScope)
+
+    /** `true` bila model terjemahan offline (ML Kit) benar-benar siap. */
+    @Volatile
+    private var offlineReady = false
 
     /** Guard agar `stopEverything` idempoten. */
     @Volatile
@@ -66,34 +72,107 @@ class AudioCaptureService : Service() {
         }
 
         val projectionData: Intent? = intent?.getParcelableExtra(EXTRA_PROJECTION_DATA)
-        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, RESULT_CANCELED) ?: RESULT_CANCELED
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
         if (projectionData == null || resultCode != android.app.Activity.RESULT_OK) {
-            android.util.Log.e(TAG, "Data proyeksi kosong/invalid")
-            stopSelf()
+            fail("Data proyeksi kosong/tidak valid. Tekan Start lagi.")
+            return START_NOT_STICKY
+        }
+
+        // PENTING (Android 14 / targetSdk 34): service harus SUDAH foreground
+        // dengan tipe `mediaProjection` sebelum `getMediaProjection()` dipanggil.
+        // Kalau urutannya terbalik, sistem melempar SecurityException dan
+        // aplikasi langsung tertutup begitu tombol Start ditekan.
+        try {
+            startForegroundCompat()
+        } catch (t: Throwable) {
+            android.util.Log.e(TAG, "startForeground gagal", t)
+            fail("Gagal menjalankan foreground service: ${t.message}")
+            return START_NOT_STICKY
+        }
+
+        if (!NativeBridge.isAvailable) {
+            val abis = android.os.Build.SUPPORTED_ABIS.joinToString()
+            val detail = NativeBridge.loadError ?: "unknown"
+            fail("Library native gagal dimuat (ABI: $abis): $detail")
             return START_NOT_STICKY
         }
 
         val projectionManager =
             getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val projection = projectionManager.getMediaProjection(resultCode, projectionData)
+        val projection = try {
+            projectionManager.getMediaProjection(resultCode, projectionData)
+        } catch (t: Throwable) {
+            android.util.Log.e(TAG, "getMediaProjection gagal", t)
+            null
+        }
         if (projection == null) {
-            android.util.Log.e(TAG, "MediaProjection tidak tersedia")
-            stopSelf()
+            fail("Izin rekam layar ditolak atau sudah kedaluwarsa. Tekan Start lagi.")
             return START_NOT_STICKY
         }
 
         val targetLang = intent.getStringExtra(IntentKeys.EXTRA_TARGET_LANG) ?: DEFAULT_LANG
-
-        startForegroundCompat()
-        startCapture(projection, targetLang)
+        val sourceLang = intent.getStringExtra(IntentKeys.EXTRA_SOURCE_LANG) ?: "auto"
+        val modelDir = resolveModelDir()
+        startCapture(projection, targetLang, sourceLang, modelDir)
         return START_NOT_STICKY
+    }
+
+    /** Folder model yang benar-benar berisi model Whisper (`*.bin`). */
+    private fun resolveModelDir(): File {
+        val internal = File(filesDir, "models")
+        val external = getExternalFilesDir(null)?.let { File(it, "models") }
+        if (hasWhisperModel(internal)) return internal
+        if (external != null && hasWhisperModel(external)) return external
+        return internal
+    }
+
+    private fun hasWhisperModel(dir: File): Boolean =
+        dir.isDirectory && dir.listFiles()?.any { it.isFile && it.name.endsWith(".bin", true) } == true
+
+    private fun extractBundledModel(modelDir: File) {
+        val assetPath = "models/ggml-small-q5_1.bin"
+        val destFile = File(modelDir, "ggml-small-q5_1.bin")
+        val tmpFile = File(modelDir, "ggml-small-q5_1.bin.tmp")
+        android.util.Log.i(TAG, "Mengekstrak model bawaan ke ${destFile.absolutePath}")
+        assets.open(assetPath).use { input ->
+            tmpFile.outputStream().use { output ->
+                input.copyTo(output, bufferSize = 256 * 1024)
+            }
+        }
+        if (destFile.exists()) destFile.delete()
+        if (!tmpFile.renameTo(destFile)) {
+            error("Gagal memindahkan ${tmpFile.name} ke ${destFile.name}")
+        }
+    }
+
+    /** Laporkan error ke Activity lalu hentikan service tanpa crash. */
+    private fun fail(message: String) {
+        android.util.Log.e(TAG, message)
+        broadcastError(message)
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf()
+    }
+
+    private fun broadcastError(message: String) {
+        runCatching {
+            sendBroadcast(
+                Intent(IntentKeys.ACTION_ERROR)
+                    .setPackage(packageName)
+                    .putExtra(IntentKeys.EXTRA_ERROR, message),
+            )
+        }
     }
 
     // =========================================================================
     // Penangkapan audio
     // =========================================================================
 
-    private fun startCapture(projection: MediaProjection, targetLang: String) {
+    private fun startCapture(
+        projection: MediaProjection,
+        targetLang: String,
+        sourceLang: String,
+        modelDir: File,
+    ) {
         if (running) return
         running = true
         mediaProjection = projection
@@ -108,12 +187,41 @@ class AudioCaptureService : Service() {
             null,
         )
 
-        // --- 1. Inisialisasi engine (I/O berat) lalu mainkan audio. ---
+        // --- 1. Ekstrak model bawaan (bila belum ada) & inisialisasi engine. ---
         captureJob = serviceScope.launch {
             try {
-                val modelDir = File(filesDir, "models").apply { mkdirs() }
+                modelDir.mkdirs()
                 withContext(Dispatchers.IO) {
-                    NativeBridge.init(modelDir.absolutePath, targetLang, cpuThreads = 0)
+                    if (!hasWhisperModel(modelDir)) {
+                        broadcastStatus(
+                            IntentKeys.ACTION_CAPTURE_STARTING,
+                            "Menyiapkan model Whisper (pertama kali)...",
+                        )
+                        extractBundledModel(modelDir)
+                    }
+                    if (!hasWhisperModel(modelDir)) {
+                        error("Model Whisper gagal disiapkan di ${modelDir.absolutePath}")
+                    }
+                    broadcastStatus(
+                        IntentKeys.ACTION_CAPTURE_STARTING,
+                        "Memuat mesin transkripsi...",
+                    )
+                    NativeBridge.init(modelDir.absolutePath, targetLang, sourceLang, cpuThreads = 0)
+                    broadcastStatus(
+                        IntentKeys.ACTION_CAPTURE_STARTING,
+                        "Menyiapkan model terjemahan offline...",
+                    )
+                    // Tunggu maksimal 20 detik agar model ML Kit selesai diunduh saat Start
+                    // (jika lambat/offline, lanjutkan di background dan pakai fallback online).
+                    val mlReady = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+                        translatorHelper.prepare(sourceLang, targetLang)
+                    } ?: false
+                    offlineReady = mlReady
+                    if (!mlReady) {
+                        serviceScope.launch(Dispatchers.IO) {
+                            offlineReady = translatorHelper.prepare(sourceLang, targetLang)
+                        }
+                    }
                 }
                 runCaptureLoop(projection)
             } catch (t: Throwable) {
@@ -121,12 +229,18 @@ class AudioCaptureService : Service() {
             }
         }
 
-        // --- 2. Poller subtitle → overlay. ---
+        // --- 2. Poller subtitle → terjemahan → overlay. ---
         pollJob = serviceScope.launch(Dispatchers.IO) {
             while (isActive) {
                 val sub = NativeBridge.poll()
-                if (sub != null) {
-                    broadcastSubtitle(sub)
+                if (sub != null && sub.originalText.isNotBlank()) {
+                    val result = translatorHelper.translateDetailed(
+                        text = sub.originalText,
+                        detectedLang = sub.detectedLang,
+                        preferredSourceLang = sourceLang,
+                        targetLang = sub.targetLang.ifBlank { targetLang },
+                    )
+                    broadcastSubtitle(sub, result.text, result.engine, result.error)
                 }
                 delay(POLL_INTERVAL_MS)
             }
@@ -171,6 +285,14 @@ class AudioCaptureService : Service() {
                 return
             }
             record.startRecording()
+            broadcastStatus(
+                IntentKeys.ACTION_CAPTURE_READY,
+                if (offlineReady) {
+                    "Sistem sudah jalan semua & siap digunakan! (terjemahan offline)"
+                } else {
+                    "Sistem sudah jalan semua & siap digunakan! (terjemahan online)"
+                },
+            )
 
             // Loop baca berjalan di thread I/O agar tidak menahan poller/main.
             withContext(Dispatchers.IO) {
@@ -196,15 +318,31 @@ class AudioCaptureService : Service() {
     // Broadcast → overlay
     // =========================================================================
 
-    private fun broadcastSubtitle(sub: uniffi.android_ffi.FfiSubtitle) {
-        // Saat terjemahan dilewati, `translated_text` == asli; tetap kirim apa
+    private fun broadcastStatus(action: String, message: String) {
+        sendBroadcast(
+            Intent(action).apply {
+                setPackage(packageName)
+                putExtra(IntentKeys.EXTRA_STATUS_MESSAGE, message)
+            },
+        )
+    }
+
+    private fun broadcastSubtitle(
+        sub: uniffi.android_ffi.FfiSubtitle,
+        translatedText: String,
+        engine: String = "none",
+        error: String? = null,
+    ) {
+        // Saat terjemahan dilewati, `translatedText` == asli; tetap kirim apa
         // adanya agar overlay menampilkan satu teks saja.
         val intent = Intent(IntentKeys.ACTION_SUBTITLE).apply {
             setPackage(packageName)
             putExtra(IntentKeys.EXTRA_ORIGINAL, sub.originalText)
-            putExtra(IntentKeys.EXTRA_TRANSLATED, sub.translatedText)
+            putExtra(IntentKeys.EXTRA_TRANSLATED, translatedText)
             putExtra(IntentKeys.EXTRA_DETECTED_LANG, sub.detectedLang)
             putExtra(IntentKeys.EXTRA_DISPLAY_TARGET, sub.targetLang)
+            putExtra(IntentKeys.EXTRA_TRANSLATION_ENGINE, engine)
+            if (error != null) putExtra(IntentKeys.EXTRA_TRANSLATION_ERROR, error)
         }
         sendBroadcast(intent)
     }
@@ -270,6 +408,7 @@ class AudioCaptureService : Service() {
 
     private fun stopWithError(message: String) {
         android.util.Log.e(TAG, message)
+        broadcastError(message)
         stopEverything()
     }
 
@@ -289,6 +428,7 @@ class AudioCaptureService : Service() {
         mediaProjection = null
 
         runCatching { NativeBridge.shutdown() }
+        translatorHelper.close()
 
         sendBroadcast(
             Intent(IntentKeys.ACTION_CAPTURE_STOPPED).setPackage(packageName),
@@ -314,6 +454,7 @@ class AudioCaptureService : Service() {
         safeReleaseRecord()
         runCatching { mediaProjection?.stop() }
         runCatching { NativeBridge.shutdown() }
+        translatorHelper.close()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -350,11 +491,13 @@ class AudioCaptureService : Service() {
             resultCode: Int,
             projectionData: Intent,
             targetLang: String,
+            sourceLang: String = "auto",
         ): Intent =
             Intent(context, AudioCaptureService::class.java).apply {
                 putExtra(EXTRA_RESULT_CODE, resultCode)
                 putExtra(EXTRA_PROJECTION_DATA, projectionData)
                 putExtra(IntentKeys.EXTRA_TARGET_LANG, targetLang)
+                putExtra(IntentKeys.EXTRA_SOURCE_LANG, sourceLang)
             }
     }
 }

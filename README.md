@@ -1,142 +1,223 @@
 # Rust Live Translator 🎙️➜📝
 
-Aplikasi **penerjemah audio-ke-teks realtime** yang berjalan **100% offline** dan **gratis**.
-Semua proses — pengambilan audio, resampling, VAD (deteksi aktivitas suara), speech-to-text,
-dan terjemahan — berjalan lokal di perangkat. **Tidak ada network / HTTP** (tanpa `reqwest`/`tokio`).
+Penerjemah **audio-ke-subtitle realtime**: menangkap audio dari aplikasi lain (loopback),
+mentranskripsi dengan **Whisper lokal**, lalu menerjemahkan ke bahasa tujuan dan
+menampilkannya sebagai **subtitle melayang di atas aplikasi apa pun**.
+
+- **STT 100% offline** — Whisper (`ggml-small-q5_1`) jalan di CPU perangkat, model ikut di dalam APK.
+- **Terjemahan hybrid** — ML Kit on-device (offline) sebagai jalur utama, dengan cadangan HTTP
+  bila model offline belum siap. Mesin yang dipakai **selalu ditampilkan di UI**, tidak pernah
+  diam-diam menampilkan teks asli seolah sudah diterjemahkan.
+- **Gratis & tanpa API key** — tidak ada Cloud Translation berbayar.
 
 ```
-Audio (loopback/mic)
+Audio sistem (loopback MediaProjection)
         │  push_samples()
         ▼
-┌─────────────────┐   bounded chan (4)   ┌───────┐   bounded chan (4)   ┌────────────┐
-│ Worker 1        │ ───────────────────▶ │ STT   │ ───────────────────▶ │ Translator │
-│ Resample + VAD  │   AudioSegment       │ Worker│   SttResult          │ Worker     │
-└─────────────────┘                      └───────┘                      └────────────┘
+┌─────────────────┐   bounded chan (4)   ┌───────┐   bounded chan (4)   ┌──────────────────┐
+│ Worker 1        │ ───────────────────▶ │ STT   │ ───────────────────▶ │ Worker 3         │
+│ Resample + VAD  │   AudioSegment       │ Worker│   SttResult          │ Terjemahan       │
+└─────────────────┘                      └───────┘                      └──────────────────┘
                                                                               │
-                                                       poll_subtitle() ◀──────┘ SubtitleEvent
+                            poll_subtitle() ◀─────────────────────────────────┘
+                                    │
+                     SubtitleOverlayService (teks terjemahan + baris asli)
 ```
+
+## Fitur Aplikasi Android
+
+| Fitur | Status |
+| --- | --- |
+| Tangkap audio aplikasi lain (loopback, bukan mikrofon) | ✅ `AudioPlaybackCaptureConfiguration` |
+| STT Whisper offline, model 182 MB terbundel di APK | ✅ ekstrak otomatis ke `filesDir/models` |
+| Pilihan bahasa audio: `auto`, `zh`, `ja`, `ko`, `en` | ✅ |
+| Bahasa tujuan: `id`, `en`, `ja`, `ko`, `zh`, `ar` | ✅ |
+| Terjemahan offline ML Kit + cadangan online | ✅ rantai 5 mesin |
+| Overlay subtitle di atas aplikasi lain | ✅ `SYSTEM_ALERT_WINDOW` |
+| Status loading / siap pakai yang jujur | ✅ termasuk mesin terjemahan aktif |
+| Tombol **Tes Terjemahan** (en/zh/ja/ko → target) | ✅ diagnosa tanpa perlu audio |
+| Foreground service (tetap jalan saat app di background) | ✅ `mediaProjection` |
 
 ## Struktur Workspace
 
 ```
 rust-live-translator/
-├── Cargo.toml                 # workspace root (resolver = "2")
-├── models/                    # model lokal (.bin/.onnx) — tidak di-commit
+├── Cargo.toml                  # workspace root (resolver = "2")
+├── android/                    # aplikasi Android (Kotlin, Gradle Kotlin DSL)
+│   └── app/src/main/
+│       ├── assets/models/      # ggml-small-q5_1.bin (182 MB, ikut ke APK)
+│       ├── jniLibs/{arm64-v8a,x86_64}/libandroid_ffi.so
+│       └── java/com/livetranslator/
+│           ├── MainActivity.kt          # izin, pilih bahasa, start/stop, tes terjemahan
+│           ├── AudioCaptureService.kt   # foreground service: MediaProjection + FFI + poller
+│           ├── SubtitleOverlayService.kt# jendela subtitle melayang
+│           ├── TranslatorHelper.kt      # ML Kit + rantai fallback online
+│           └── NativeBridge.kt          # pembungkus binding UniFFI
+├── models/                     # model lokal desktop (.bin/.onnx) — tidak di-commit
 └── crates/
-    └── core-engine/           # mesin inti: audio, VAD, STT, translate, pipeline
-        └── src/
-            ├── audio/         # ring buffer lock-free + resampler (rubato)
-            ├── vad/           # Silero VAD v5 (ort) + fallback energy-based
-            ├── stt/           # trait SttEngine + Mock/Whisper/SenseVoice
-            ├── translate/     # trait TranslatorEngine + Mock/CTranslate2
-            ├── pipeline.rs    # orkestrasi 3 worker thread
-            ├── config.rs      # EngineConfig, PerfProfile, AudioSourceMode
-            └── types.rs       # SubtitleEvent, AudioSegment, EngineError
+    ├── core-engine/            # audio, VAD, STT, translate, pipeline
+    ├── android-ffi/            # jembatan UniFFI (cdylib libandroid_ffi.so)
+    └── desktop-win/            # target desktop Windows (WASAPI loopback)
 ```
-
-> `crates/desktop-win` dan `crates/android-ffi` akan ditambahkan pada langkah berikutnya.
 
 ## Prasyarat
 
-- **Rust** stable (disarankan 1.80+): <https://rustup.rs>
-- Windows: **Visual Studio Build Tools** (MSVC) + **Vulkan SDK** (untuk Whisper GPU)
-- Linux (dev inti): `alsa`/`pulseaudio` dev headers bila menangkap audio sistem
-- Android (opsional): Android NDK + `cargo-ndk`
+- **Rust** stable 1.80+ — <https://rustup.rs>
+- Windows: **Visual Studio Build Tools** (MSVC) + **Vulkan SDK** (opsional, untuk Whisper GPU)
+- Android: **JDK 17**, **Android SDK** (platform 34 + build-tools), **NDK 26.1.10909125**,
+  **CMake 3.22.1 + Ninja**, **Gradle 8.9**
+- Android device: **Android 10+ (API 29)**, `arm64-v8a` atau `x86_64`
 
-## Setup Cepat
+## Setup Cepat (Rust, tanpa model)
 
 ```bash
 git clone <repo> rust-live-translator
 cd rust-live-translator
-
-# Build & test default (mock-ai, tanpa model — pipeline bisa dites langsung)
-cargo build
+cargo build          # default feature `mock-ai`
 cargo test
 ```
 
 ### Pilih Feature
 
-Semua backend AI bersifat **opsional**. Default hanya `mock-ai` (untuk uji pipeline).
-
-| Feature            | Backend                         | Dependensi |
-| ------------------ | ------------------------------- | ---------- |
-| `mock-ai` (default) | STT/terjemahan palsu (dummy)   | —          |
-| `whisper`          | Whisper (CPU) via `whisper-rs`   | `whisper-rs` |
-| `whisper-vulkan`   | Whisper (GPU Vulkan)             | `whisper-rs/vulkan` |
-| `sensevoice`       | SenseVoice STT via `sherpa-rs` (juga Silero VAD ONNX) | `sherpa-rs`, `ort` |
-| `local-translate`  | Terjemahan lokal via CTranslate2 | `ct2rs`    |
+| Feature | Backend | Dependensi |
+| --- | --- | --- |
+| `mock-ai` (default) | STT/terjemahan palsu (uji pipeline) | — |
+| `whisper` | Whisper CPU via `whisper-rs` | `whisper-rs` |
+| `whisper-vulkan` | Whisper GPU Vulkan | `whisper-rs/vulkan` |
+| `sensevoice` | SenseVoice + Silero VAD ONNX | `sherpa-rs`, `ort` |
+| `local-translate` | Terjemahan lokal CTranslate2 | `ct2rs` |
 
 ```bash
-# STT Whisper di CPU
-cargo build --features whisper
-
-# STT Whisper + GPU Vulkan (Windows)
-cargo build --release --features whisper-vulkan
-
-# STT SenseVoice + VAD Silero + terjemahan CTranslate2
+cargo build --features whisper                      # Whisper CPU
+cargo build --release --features whisper-vulkan     # Whisper GPU (Windows)
 cargo build --release --features sensevoice,local-translate
 ```
 
-## Model Lokal (folder `models/`)
+## Model Lokal (desktop, folder `models/`)
 
-Letakkan file model di `models/`. Nama file di bawah adalah **rekomendasi**; sesuaikan
-path di `EngineConfig::model_dir` / kode inisialisasi engine. Model **tidak di-commit**
-(di-.gitignore via `models/*.bin` dan `models/*.onnx`).
+| File | Kegunaan | Sumber |
+| --- | --- | --- |
+| `models/silero_vad_v5.onnx` | VAD (deteksi ucapan) | [Silero VAD](https://github.com/snakers4/silero-vad) |
+| `models/ggml-small-q5_1.bin` | STT Whisper | [whisper.cpp models](https://huggingface.co/ggerganov/whisper.cpp) |
+| `models/translate-id-en/` | CTranslate2 (NLLB/M2M/OPUS-MT) | [OPUS-MT](https://huggingface.co/Helsinki-NLP) |
 
-| File                                     | Kegunaan                    | Sumber (gratis) |
-| ---------------------------------------- | --------------------------- | --------------- |
-| `models/silero_vad_v5.onnx`              | VAD (deteksi ucapan)        | [Silero VAD](https://github.com/snakers4/silero-vad) |
-| `models/ggml-base.bin` (atau `small`, `medium`) | STT Whisper          | [whisper.cpp models](https://huggingface.co/ggerganov/whisper.cpp) |
-| `models/sensevoice/`                     | STT SenseVoice + Silero     | [sherpa-onnx models](https://github.com/k2-fsa/sherpa-onnx/releases) |
-| `models/translate-id-en/`                | Terjemahan CTranslate2 (NLLB/M2M/OPUS-MT) | [OPUS-MT](https://huggingface.co/Helsinki-NLP), [ct2 converters](https://opennmt.net/CTranslate2/guides/transformers.html) |
+Tanpa `silero_vad_v5.onnx` (atau saat `mock-ai`), VAD memakai **fallback energy-based**
+sehingga pipeline tetap jalan.
 
-Jika `silero_vad_v5.onnx` belum ada **atau** fitur `mock-ai` aktif, VAD otomatis
-memakai **fallback energy-based** sehingga pipeline tetap jalan tanpa model.
+## Build Android (APK lengkap, model terbundel)
 
-## Build untuk Windows (Vulkan)
-
-```powershell
-# 1. Pastikan Vulkan SDK terpasang & env VULKAN_SDK tersedia
-$env:VULKAN_SDK = "C:\VulkanSDK\1.x.x.x"
-
-# 2. Build dengan Whisper + Vulkan
-cargo build --release --features whisper-vulkan
-
-# 3. (Opsional) ukur thread & profil
-#    EngineConfig { profile: PerfProfile::UltraFast, cpu_threads: 4, .. }
-```
-
-> Catatan: `whisper-rs/vulkan` memerlukan `cmake` dan shader compiler Vulkan
-> (`glslc`) dari Vulkan SDK di `PATH`.
-
-## Build untuk Android (cargo-ndk + UniFFI)
+Semua perintah dijalankan dari root repo. `CARGO_TARGET_DIR` dipakai agar artefak
+`cargo ndk` tidak mencampur target host.
 
 ```bash
-# 1. Pasang target & tool
+# 1. Toolchain
+rustup target add aarch64-linux-android x86_64-linux-android
 cargo install cargo-ndk
-rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+export ANDROID_NDK_HOME="$LOCALAPPDATA/Android/Sdk/ndk/26.1.10909125"
 
-# 2. Set NDK
-export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/26.1.10909125
-
-# 3. Build library android-ffi (menghasilkan libandroid_ffi.so per ABI)
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
+# 2. Library native (Whisper aktif) untuk dua ABI
+export CARGO_TARGET_DIR=C:/b/rlt
+cargo ndk -t arm64-v8a -t x86_64 \
   -o android/app/src/main/jniLibs \
-  build --release -p android-ffi
+  build --release -p android-ffi --features whisper \
+  --config 'patch.crates-io.whisper-rs-sys.path="C:/b/whisper-rs-sys-0.15.0"'
+```
 
-# .so hasil build otomatis di-ignore oleh .gitignore
+> **Pitfall:** `whisper-rs-sys` upstream gagal dikompilasi untuk Android (skrip CMake-nya
+> mengasumsikan toolchain host). Patch lokal `whisper-rs-sys` yang menyetel
+> `CMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake`,
+> `ANDROID_ABI`, dan `-DGGML_OPENMP=OFF` dipasang lewat `--config patch.crates-io...`
+> sehingga `Cargo.toml` repo tidak perlu diubah.
 
-# 4. Generate binding Kotlin dari .so (UniFFI 0.28)
-cargo install uniffi-bindgen --version 0.28.3
-uniffi-bindgen generate \
+```bash
+# 3. Binding Kotlin (UniFFI, versi harus sama dengan crate uniffi 0.28)
+cargo run -p android-ffi --features cli --bin uniffi-bindgen -- generate \
   --library android/app/src/main/jniLibs/arm64-v8a/libandroid_ffi.so \
   --language kotlin \
   --out-dir android/app/src/main/java
-# → menghasilkan paket `uniffi.android_ffi` yang dipakai NativeBridge.kt
+
+# 4. Model Whisper ke assets (sekali saja; 182 MB ikut ke APK)
+mkdir -p android/app/src/main/assets/models
+curl -L -o android/app/src/main/assets/models/ggml-small-q5_1.bin \
+  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin
+
+# 5. APK release (signed)
+cd android
+export JAVA_HOME=C:/b/tools/jdk17
+C:/b/tools/gradle-8.9/bin/gradle.bat assembleRelease --no-daemon
+# → app/build/outputs/apk/release/app-release.apk  (~243 MB)
+
+# 6. Verifikasi tanda tangan
+"$LOCALAPPDATA/Android/Sdk/build-tools/36.0.0/apksigner.bat" verify \
+  app/build/outputs/apk/release/app-release.apk && echo SIGN_OK
 ```
 
-Proyek Android (Gradle Kotlin DSL) ada di `android/` — buka folder tersebut di
-Android Studio lalu jalankan modul `:app`.
+Catatan build:
+- `assets/models/*.bin` **tidak boleh dikompres** (`androidResources { noCompress += listOf("bin") }`)
+  agar ekstraksi ke `filesDir/models` cepat dan tidak memakan RAM.
+- `abiFilters` = `arm64-v8a`, `x86_64` — harus sama dengan ABI hasil `cargo ndk`.
+- Keystore release: `android/app/my-release-key.jks` (kredensial ada di `app/build.gradle.kts`;
+  **ganti sebelum rilis publik**).
+- `libc++_shared.so` harus ada di setiap folder ABI (dipakai `whisper-rs`).
+
+## Pemakaian di Perangkat
+
+1. Install `app-release.apk` (aktifkan "Install unknown apps").
+2. Buka app → **Beri Izin Audio & Notifikasi** (RECORD_AUDIO + POST_NOTIFICATIONS).
+3. **Beri Izin Overlay** (SYSTEM_ALERT_WINDOW).
+4. Pilih **bahasa audio** (`Auto Detect` untuk campuran) dan **bahasa tujuan**.
+5. (Opsional) tekan **Tes Terjemahan** — hasilnya menampilkan mesin yang dipakai per baris
+   (`ML Kit`, `Online`, atau ❌ gagal). Ini cara tercepat memastikan jalur terjemahan hidup.
+6. Tekan **Start** → pilih **seluruh layar / satu aplikasi** di dialog MediaProjection.
+7. Subtitle muncul melayang: baris besar = terjemahan, baris kecil abu-abu = teks asli.
+
+### Batasan loopback Android
+
+- Audio **DRM** (Netflix, Spotify premium, sebagian YouTube berlisensi) tidak bisa ditangkap.
+- Panggilan suara (WhatsApp/Telegram call) umumnya diblokir sistem.
+- Beberapa OEM mematikan `AudioPlaybackCapture` — jika subtitle kosong tapi status READY,
+  coba pilih "Entire screen" dan pastikan volume media tidak mute.
+
+## Mesin Terjemahan
+
+`TranslatorHelper` mencoba berurutan sampai ada yang berhasil, lalu meng-cache hasilnya
+(maks 400 entri) agar segmen berulang instan.
+
+| Urutan | Mesin | Offline | Catatan |
+| --- | --- | --- | --- |
+| 1 | **ML Kit on-device** (`com.google.mlkit:translate`) | ✅ | model per bahasa diunduh sekali via Play Services |
+| 2 | `translate.googleapis.com` (`client=gtx`) | ❌ | hasil terbaik, kadang dibatasi per-IP |
+| 3 | `clients5.google.com` (`dict-chrome-ex`) | ❌ | cadangan ringan, stabil |
+| 4 | `api.mymemory.translated.net` | ❌ | kuota harian per IP |
+| 5 | `lingva.ml` | ❌ | sering diblokir Cloudflare → ditaruh paling akhir |
+
+Label yang muncul di UI/overlay: `mlkit`, `online`, `cache`, `skip` (bahasa sumber = tujuan),
+`none` (semua gagal → overlay menampilkan peringatan `⚠ Terjemahan gagal`).
+
+> Status uji endpoint (dari jaringan dev, zh/ja/ko/en → id): gtx ✅, clients5 ✅, MyMemory ✅,
+> lingva ❌ (403 Cloudflare).
+
+## Tuning Latensi
+
+| Parameter | Nilai | Lokasi | Alasan |
+| --- | --- | --- | --- |
+| `silence_duration_ms` | 280 | `EngineConfig` | jeda lebih pendek → segmen cepat dikirim |
+| `max_segment_ms` | 2200 | `EngineConfig` | batas atas bila pembicara tidak berhenti |
+| `pre_roll_ms` | 180 | `EngineConfig` | konteks awal tanpa menambah delay |
+| `set_audio_ctx(256)` | — | `stt/mod.rs` | encoder Whisper default mem-pad 30 detik |
+| reuse `WhisperState` | — | `stt/mod.rs` | hindari `create_state` tiap segmen |
+| `POLL_INTERVAL_MS` | 60 | `AudioCaptureService` | poller subtitle |
+
+## Troubleshooting
+
+| Gejala | Penyebab & solusi |
+| --- | --- |
+| Subtitle menampilkan bahasa asli | Lihat label mesin di halaman utama. `none` = semua mesin gagal (internet/Play Services); tekan **Tes Terjemahan**. |
+| Label `skip` | Whisper mendeteksi bahasa sumber = bahasa tujuan. Pilih bahasa audio manual; teks beraksara CJK/Hangul/Arab tetap dipaksa diterjemahkan. |
+| Status siap tapi tidak ada subtitle | Audio tidak tertangkap (DRM/panggilan) atau volume 0. Coba "Entire screen". |
+| "Terjemahan offline" tidak muncul | Model ML Kit belum terunduh; butuh Play Services + internet sekali saja. |
+| Build Gradle gagal di `stripDebugSymbols` | Pastikan `.so` hasil `cargo ndk` ada untuk **semua** ABI di `abiFilters`. |
+| APK 240 MB | Normal: 182 MB model Whisper + dua ABI `.so`. Pakai `ggml-base-q5_1` (~57 MB) bila ingin jauh lebih kecil & cepat. |
 
 ## Penggunaan (Rust)
 
@@ -152,10 +233,9 @@ fn main() -> anyhow::Result<()> {
 
     let pipeline = PipelineHandle::spawn(cfg)?;
 
-    // Kirim audio 48 kHz stereo (mis. dari WASAPI loopback) — non-blocking.
+    // Kirim audio 48 kHz stereo (mis. WASAPI loopback) — non-blocking.
     // pipeline.push_samples(&samples, 48_000, 2);
 
-    // Ambil hasil subtitle yang sudah siap (polling dari UI thread).
     while let Some(ev) = pipeline.poll_subtitle() {
         println!("[{}] {} → {}", ev.detected_lang, ev.original_text, ev.translated_text);
     }
@@ -167,17 +247,18 @@ fn main() -> anyhow::Result<()> {
 
 ## Arsitektur Singkat
 
-- **Lock-free audio path** — `ring_pipe.rs` membungkus `ringbuf::HeapRb<f32>` (SPSC),
-  sehingga callback audio tidak pernah memblokir.
-- **Resampling** — `rubato::FftFixedInOut` mengubah audio apa pun ke **16 kHz mono**.
-- **VAD & endpointing** — frame 512 sampel (32 ms @ 16 kHz), pre-roll 250 ms, segmen
-  dikirim ketika jeda ≥ `silence_duration_ms` **atau** durasi ≥ `max_segment_ms`.
-- **Bounded channel (kapasitas 4) dengan *drop-oldest*** — bila UI/engine lambat,
-  segmen lama dibuang agar hasil selalu *near-realtime* (tidak ada delay menumpuk).
-- **Bypass terjemahan** — jika `source_lang == target_lang`, terjemahan dilewati
-  (`is_skipped_translation = true`).
+- **Lock-free audio path** — `ring_pipe.rs` membungkus `ringbuf::HeapRb<f32>` (SPSC), callback
+  audio tidak pernah memblokir.
+- **Resampling** — `rubato::FftFixedInOut` → **16 kHz mono**.
+- **VAD & endpointing** — frame 512 sampel (32 ms @ 16 kHz); segmen dikirim saat jeda
+  ≥ `silence_duration_ms` atau durasi ≥ `max_segment_ms`.
+- **Bounded channel (4) dengan drop-oldest** — hasil selalu near-realtime, tidak menumpuk.
+- **Bypass terjemahan** — `source_lang == target_lang` → `is_skipped_translation = true`
+  (kecuali aksara teks jelas bukan Latin saat target `id`/`en`).
+- **Terjemahan di sisi Android** — Rust hanya menghasilkan teks STT; penerjemahan dilakukan
+  `TranslatorHelper` (Kotlin) supaya bisa memakai ML Kit on-device.
 
 ## Lisensi
 
-MIT / Apache-2.0 (pilih sesuai kebutuhan). Semua model yang dipakai berlisensi
-terbuka dan gratis untuk penggunaan lokal.
+MIT / Apache-2.0. Model yang dipakai berlisensi terbuka (Whisper MIT, ML Kit model gratis
+untuk penggunaan on-device).

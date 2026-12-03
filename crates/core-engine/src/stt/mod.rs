@@ -113,10 +113,21 @@ impl SttEngine for MockSttEngine {
 /// backend Vulkan pada library C-nya.
 #[cfg(feature = "whisper")]
 pub struct WhisperSttEngine {
-    ctx: whisper_rs::WhisperContext,
+    _ctx: whisper_rs::WhisperContext,
+    state: whisper_rs::WhisperState,
     /// `None` → deteksi bahasa otomatis.
     language: Option<String>,
     n_threads: usize,
+}
+
+#[cfg(feature = "whisper")]
+impl std::fmt::Debug for WhisperSttEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WhisperSttEngine")
+            .field("language", &self.language)
+            .field("n_threads", &self.n_threads)
+            .finish()
+    }
 }
 
 #[cfg(feature = "whisper")]
@@ -140,8 +151,14 @@ impl WhisperSttEngine {
             message: format!("{e}"),
         })?;
 
+        let state = ctx.create_state().map_err(|e| EngineError::Inference {
+            engine: "whisper",
+            message: format!("create_state: {e}"),
+        })?;
+
         Ok(Self {
-            ctx,
+            _ctx: ctx,
+            state,
             language,
             n_threads: n_threads.max(1),
         })
@@ -153,19 +170,25 @@ impl SttEngine for WhisperSttEngine {
     fn transcribe(&mut self, samples_16k: &[f32]) -> Result<SttResult, EngineError> {
         use whisper_rs::{FullParams, SamplingStrategy};
 
-        let mut state = self.ctx.create_state().map_err(|e| EngineError::Inference {
-            engine: "whisper",
-            message: format!("create_state: {e}"),
-        })?;
-
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         params.set_n_threads(self.n_threads as i32);
         params.set_translate(false);
+        params.set_single_segment(true);
+        params.set_no_timestamps(true);
+        params.set_no_context(true);
+        params.set_suppress_blank(true);
+        params.set_print_special(false);
+        params.set_print_progress(false);
+        params.set_print_realtime(false);
+        params.set_print_timestamps(false);
+        // Batasi konteks audio encoder ke ~5 detik (256 frames, vs default 1500 = 30 detik)
+        // agar CPU mobile tidak membuang waktu memproses silence padding 27 detik.
+        params.set_audio_ctx(256);
         if let Some(lang) = &self.language {
             params.set_language(Some(lang));
         }
 
-        state
+        self.state
             .full(params, samples_16k)
             .map_err(|e| EngineError::Inference {
                 engine: "whisper",
@@ -173,20 +196,28 @@ impl SttEngine for WhisperSttEngine {
             })?;
 
         // Gabungkan semua segmen menjadi satu teks.
-        let n = state.full_n_segments().map_err(|e| EngineError::Inference {
-            engine: "whisper",
-            message: format!("n_segments: {e}"),
-        })?;
+        let n = self.state.full_n_segments();
         let mut text = String::new();
         for i in 0..n {
-            if let Ok(seg) = state.full_get_segment_text(i) {
-                text.push_str(&seg);
+            if let Some(seg) = self.state.get_segment(i) {
+                if let Ok(s) = seg.to_str() {
+                    text.push_str(s);
+                }
             }
         }
 
-        let detected_lang = self.language.clone().unwrap_or_else(|| "auto".to_string());
+        let cleaned = clean_whisper_text(&text);
+        let detected_lang = match &self.language {
+            Some(lang) => lang.clone(),
+            None => {
+                let lang_id = self.state.full_lang_id_from_state();
+                whisper_rs::get_lang_str(lang_id)
+                    .unwrap_or("auto")
+                    .to_string()
+            }
+        };
         Ok(SttResult {
-            text: text.trim().to_string(),
+            text: cleaned,
             detected_lang,
         })
     }
@@ -194,6 +225,41 @@ impl SttEngine for WhisperSttEngine {
     fn backend_name(&self) -> &'static str {
         "whisper"
     }
+}
+
+/// Buang token artefak non-ucapan umum dari Whisper (mis. `[BLANK_AUDIO]`, `(Music)`).
+#[cfg(feature = "whisper")]
+fn clean_whisper_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "[blank_audio]"
+            | "(blank audio)"
+            | "[music]"
+            | "(music)"
+            | "[applause]"
+            | "(applause)"
+            | "[laughter]"
+            | "(laughter)"
+            | "[silence]"
+            | "(silence)"
+            | "..."
+            | ".."
+    ) {
+        return String::new();
+    }
+    if (trimmed.starts_with('[') && trimmed.ends_with(']'))
+        || (trimmed.starts_with('(') && trimmed.ends_with(')'))
+    {
+        if trimmed.len() <= 32 {
+            return String::new();
+        }
+    }
+    trimmed.to_string()
 }
 
 // =========================================================================
@@ -275,7 +341,7 @@ pub fn create_stt_engine(cfg: &crate::config::EngineConfig) -> Result<Box<dyn St
         if let Some(model) = find_whisper_model(&cfg.model_dir) {
             return Ok(Box::new(WhisperSttEngine::new(
                 &model,
-                None,
+                cfg.source_lang.clone(),
                 cfg.cpu_threads,
             )?));
         }

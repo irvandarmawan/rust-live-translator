@@ -85,20 +85,39 @@ const I16_FULL_SCALE: f32 = 32_768.0;
 ///
 /// * `model_dir` — folder model lokal (mis. `/data/data/<pkg>/files/models`).
 /// * `target_lang` — kode bahasa tujuan (`"id"`, `"en"`, …).
+/// * `source_lang` — kode bahasa audio sumber (`"zh"`, `"ja"`, `"ko"`, `"en"`),
+///   atau `"auto"` / kosong untuk deteksi otomatis.
 /// * `cpu_threads` — `0` = pakai default profil `balanced`.
 ///
 /// Idempoten: bila sudah ada engine aktif, engine lama di-*shutdown* dulu.
 #[uniffi::export]
-pub fn init_engine(model_dir: String, target_lang: String, cpu_threads: u32) -> Result<(), FfiError> {
+pub fn init_engine(
+    model_dir: String,
+    target_lang: String,
+    source_lang: String,
+    cpu_threads: u32,
+) -> Result<(), FfiError> {
     if target_lang.trim().is_empty() {
         return Err(FfiError::InitFailed {
             msg: "target_lang tidak boleh kosong".to_string(),
         });
     }
 
+    let src_trimmed = source_lang.trim().to_ascii_lowercase();
+    let parsed_source_lang = if src_trimmed.is_empty() || src_trimmed == "auto" {
+        None
+    } else {
+        Some(src_trimmed)
+    };
+
     let mut cfg = EngineConfig {
         model_dir: model_dir.into(),
+        source_lang: parsed_source_lang,
         target_lang: target_lang.trim().to_ascii_lowercase(),
+        // Tuning latensi rendah untuk mobile: potong segmen lebih cepat.
+        silence_duration_ms: 280,
+        max_segment_ms: 2200,
+        pre_roll_ms: 180,
         ..Default::default()
     };
     cfg.apply_profile_defaults();

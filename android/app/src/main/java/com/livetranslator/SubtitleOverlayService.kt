@@ -31,6 +31,7 @@ class SubtitleOverlayService : Service() {
     private var overlayView: View? = null
     private var originalView: TextView? = null
     private var translatedView: TextView? = null
+    private var statusView: TextView? = null
 
     private var receiverRegistered = false
 
@@ -40,7 +41,8 @@ class SubtitleOverlayService : Service() {
                 IntentKeys.ACTION_SUBTITLE -> {
                     val original = intent.getStringExtra(IntentKeys.EXTRA_ORIGINAL).orEmpty()
                     val translated = intent.getStringExtra(IntentKeys.EXTRA_TRANSLATED).orEmpty()
-                    showSubtitle(original, translated)
+                    val engine = intent.getStringExtra(IntentKeys.EXTRA_TRANSLATION_ENGINE).orEmpty()
+                    showSubtitle(original, translated, engine)
                 }
                 IntentKeys.ACTION_CAPTURE_STOPPED -> hideOverlay()
             }
@@ -100,8 +102,18 @@ class SubtitleOverlayService : Service() {
             setPadding(0, dp(2), 0, 0)
         }
 
+        val status = TextView(this).apply {
+            setTextColor(Color.parseColor("#FFFFC107"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            gravity = Gravity.CENTER
+            setShadowLayer(3f, 0f, 1f, Color.BLACK)
+            setPadding(0, dp(3), 0, 0)
+            visibility = View.GONE
+        }
+
         container.addView(translated)
         container.addView(original)
+        container.addView(status)
 
         // minSdk 29 → TYPE_APPLICATION_OVERLAY selalu tersedia.
         val params = WindowManager.LayoutParams(
@@ -124,6 +136,7 @@ class SubtitleOverlayService : Service() {
             overlayView = container
             translatedView = translated
             originalView = original
+            statusView = status
             container.visibility = View.GONE
         } catch (t: Throwable) {
             // Umumnya `BadTokenException` bila izin overlay belum diberikan.
@@ -132,20 +145,35 @@ class SubtitleOverlayService : Service() {
         }
     }
 
-    private fun showSubtitle(original: String, translated: String) {
+    private fun showSubtitle(original: String, translated: String, engine: String) {
         val container = overlayView ?: return
         val primary = translatedView ?: return
         val secondary = originalView ?: return
+        val status = statusView
 
-        // Tampilkan terjemahan sebagai teks utama; sembunyikan baris asli bila
-        // identik (terjemahan dilewati) agar overlay tidak duplikat.
-        if (translated.isBlank() || translated == original) {
-            primary.text = original
-            secondary.visibility = View.GONE
-        } else {
-            primary.text = translated
-            secondary.text = original
-            secondary.visibility = View.VISIBLE
+        val failed = engine == "none"
+        when {
+            // Terjemahan gagal: tampilkan teks asli + peringatan jujur ke pengguna.
+            failed -> {
+                primary.text = original
+                secondary.visibility = View.GONE
+                status?.apply {
+                    text = "⚠ Terjemahan gagal — periksa internet"
+                    visibility = View.VISIBLE
+                }
+            }
+            // Terjemahan dilewati (bahasa sumber == tujuan) atau kosong.
+            translated.isBlank() || translated == original -> {
+                primary.text = original
+                secondary.visibility = View.GONE
+                status?.visibility = View.GONE
+            }
+            else -> {
+                primary.text = translated
+                secondary.text = original
+                secondary.visibility = View.VISIBLE
+                status?.visibility = View.GONE
+            }
         }
         container.visibility = View.VISIBLE
     }
@@ -176,6 +204,7 @@ class SubtitleOverlayService : Service() {
         overlayView = null
         translatedView = null
         originalView = null
+        statusView = null
         super.onDestroy()
     }
 

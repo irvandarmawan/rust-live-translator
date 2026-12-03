@@ -23,3 +23,13 @@ sensevoice = ["core-engine/sensevoice"]
 whisper = ["core-engine/whisper"]
 # Terjemahan lokal CTranslate2 (tanpa model → mock).
 local-translate = ["core-engine/local-translate"]
+# CLI UniFFI untuk men-generate binding Kotlin/Swift dari `.so` hasil build.
+# Dipakai lewat: cargo run -p android-ffi --features cli --bin uniffi-bindgen -- ...
+cli = ["uniffi/cli"]
+
+# Biner `uniffi-bindgen` versi pinned sama dengan dependensi `uniffi` crate ini,
+# jadi binding yang dihasilkan selalu cocok dengan runtime di `.so`.
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+required-features = ["cli"]

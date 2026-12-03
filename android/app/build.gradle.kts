@@ -17,7 +17,18 @@ android {
     namespace = "com.livetranslator"
     compileSdk = 34
 
+    signingConfigs {
+        create("release") {
+            storeFile = file("my-release-key.jks")
+            storePassword = "mystorepass"
+            keyAlias = "live_translator"
+            keyPassword = "mystorepass"
+        }
+    }
+
     defaultConfig {
+        // Keep only English resources to avoid missing locale files.
+        resConfigs("en")
         applicationId = "com.livetranslator"
         minSdk = 29
         targetSdk = 34
@@ -26,13 +37,14 @@ android {
 
         // Hanya ABI yang di-build oleh `cargo ndk` yang ikut terpaket.
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+            abiFilters += listOf("arm64-v8a", "x86_64")
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -50,10 +62,15 @@ android {
     }
 
     // Jangan kompres library native (.so) — dibutuhkan JNA saat runtime.
+    // Jangan kompres model Whisper (.bin) — agar cepat diekstrak & build cepat.
     packaging {
         jniLibs {
             useLegacyPackaging = false
         }
+    }
+
+    androidResources {
+        noCompress += listOf("bin")
     }
 }
 
@@ -68,4 +85,6 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.14.0@aar")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:$coroutinesVersion")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:$coroutinesVersion")
+    implementation("com.google.mlkit:translate:17.0.3")
 }

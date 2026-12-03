@@ -5,6 +5,10 @@ target/
 # File model AI (unduh manual, terlalu besar untuk di-commit)
 models/*.bin
 models/*.onnx
+models/translate/
+
+# Model Whisper yang dibundel ke APK (182 MB — disalin manual, lihat README)
+android/app/src/main/assets/models/
 
 # Library native yang dihasilkan untuk Android / FFI
 *.so
@@ -12,6 +16,14 @@ models/*.onnx
 # Android Gradle build
 android/.gradle/
 android/app/build/
+android/local.properties
+
+# Keystore & kredensial signing — JANGAN pernah di-commit
+*.jks
+*.keystore
+*.p12
+android/key.properties
 
 # OS-specific
 .DS_Store
+Thumbs.db

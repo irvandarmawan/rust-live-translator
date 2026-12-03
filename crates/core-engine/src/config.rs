@@ -49,6 +49,9 @@ impl Default for AudioSourceMode {
 pub struct EngineConfig {
     /// Folder berisi model lokal (mis. `models/`). Default: `"models"`.
     pub model_dir: PathBuf,
+    /// Kode bahasa sumber audio (ISO-639-1, mis. `"en"`, `"ja"`, `"ko"`, `"zh"`),
+    /// atau `None` untuk deteksi otomatis. Default: `None`.
+    pub source_lang: Option<String>,
     /// Kode bahasa tujuan terjemahan (ISO-639-1), default `"id"`.
     pub target_lang: String,
     /// Profil performa.
@@ -74,6 +77,7 @@ impl Default for EngineConfig {
     fn default() -> Self {
         Self {
             model_dir: PathBuf::from("models"),
+            source_lang: None,
             target_lang: "id".to_string(),
             profile: PerfProfile::Balanced,
             audio_source: AudioSourceMode::SystemLoopback,

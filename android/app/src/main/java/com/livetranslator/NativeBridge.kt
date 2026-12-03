@@ -1,7 +1,7 @@
 package com.livetranslator
 
 import android.util.Log
-import uniffi.android_ffi.FfiError
+import uniffi.android_ffi.FfiException
 import uniffi.android_ffi.FfiSubtitle
 import uniffi.android_ffi.initEngine
 import uniffi.android_ffi.pollSubtitle
@@ -39,7 +39,7 @@ import uniffi.android_ffi.shutdownEngine
  *
  *    Hasilnya: `android/app/src/main/java/uniffi/android_ffi/android_ffi.kt`
  *    yang berisi paket `uniffi.android_ffi` (fungsi `initEngine`, `pushAudioPcm`,
- *    `pollSubtitle`, `shutdownEngine`, record `FfiSubtitle`, error `FfiError`).
+ *    `pollSubtitle`, `shutdownEngine`, record `FfiSubtitle`, error `FfiException`).
  *
  * 3. (Opsional) salin `.so` juga ke `src/main/jniLibs/x86_64` untuk emulator.
  *
@@ -58,13 +58,18 @@ object NativeBridge {
      * pemanggilan pertama; kita tangkap agar UI tetap bisa tampil (tombol
      * ditonjolkan sebagai "tidak tersedia").
      */
+    var loadError: String? = null
+        private set
+
     val isAvailable: Boolean by lazy {
         try {
+            runCatching { System.loadLibrary("c++_shared") }
             // Memicu pemuatan library + simbol UniFFI secara lazy.
             pollSubtitle()
             true
         } catch (t: Throwable) {
-            Log.w(TAG, "Binding UniFFI belum tersedia: ${t.message}")
+            loadError = "${t.javaClass.simpleName}: ${t.message}"
+            Log.w(TAG, "Binding UniFFI belum tersedia: $loadError", t)
             false
         }
     }
@@ -74,13 +79,19 @@ object NativeBridge {
      *
      * @param modelDir folder model lokal (mis. `context.filesDir/models`).
      * @param targetLang kode bahasa tujuan ISO-639-1 (`"id"`, `"en"`, …).
+     * @param sourceLang kode bahasa audio sumber (`"zh"`, `"ja"`, `"ko"`, `"en"`, atau `"auto"`).
      * @param cpuThreads `0` = pakai default profil `balanced` dari engine.
-     * @throws FfiError bila engine gagal dibuat.
+     * @throws FfiException bila engine gagal dibuat.
      */
-    fun init(modelDir: String, targetLang: String, cpuThreads: Int = 0) {
+    fun init(
+        modelDir: String,
+        targetLang: String,
+        sourceLang: String = "auto",
+        cpuThreads: Int = 0,
+    ) {
         try {
-            initEngine(modelDir, targetLang, cpuThreads.toUInt())
-        } catch (e: FfiError) {
+            initEngine(modelDir, targetLang, sourceLang, cpuThreads.toUInt())
+        } catch (e: FfiException) {
             Log.e(TAG, "initEngine gagal: ${e.message}", e)
             throw e
         }

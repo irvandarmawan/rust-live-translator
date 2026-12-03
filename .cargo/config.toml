@@ -1,0 +1,10 @@
+# Konfigurasi Cargo khusus proyek.
+#
+# ct2rs (CTranslate2) build.rs memaksa static CRT (/MT) di Windows:
+#   cmake.profile("Release").cxxflag("/EHsc").static_crt(true);
+# Rust target x86_64-pc-windows-msvc default ke dynamic CRT (/MD).
+# Mencampur objek /MT dan /MD memicu LNK2038 (RuntimeLibrary mismatch)
+# + LNK2005 (simbol ganda msvcprt vs libcpmt). Solusi resmi dari README
+# ct2rs: paksa seluruh grafik build ke CRT statis.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

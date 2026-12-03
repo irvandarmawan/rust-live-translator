@@ -134,53 +134,35 @@ impl TranslatorEngine for MockTranslatorEngine {
 /// tergantung build). Tokenizer menggunakan `ct2rs`'s HuggingFace tokenizer
 /// (offline, file `tokenizer.json` lokal).
 #[cfg(feature = "local-translate")]
+#[derive(Debug)]
 pub struct CTranslate2Translator {
-    // Catatan: tipe konkret `ct2rs` mengikuti versi crate. Kerangka ini
-    // menunjukkan cara memuat translator; sesuaikan `Translator`/`Tokenizer`
-    // dengan API `ct2rs` 0.9 saat fitur ini diaktifkan dan diuji.
-    translator: ct2rs::Translator,
-    tokenizer: ct2rs::tokenizers::Tokenizer,
-    /// Daftar token target yang diteruskan ke setiap segmen.
+    translator: ct2rs::Translator<ct2rs::tokenizers::auto::Tokenizer>,
+    /// Daftar token target yang diteruskan ke setiap segmen (mis. untuk NLLB).
     target_prefix: Vec<String>,
 }
 
 #[cfg(feature = "local-translate")]
 impl CTranslate2Translator {
-    /// Muat model CT2 dari `model_dir` (berisi `model.bin`, `config.json`, dst)
-    /// dan tokenizer dari `tokenizer_path`.
+    /// Muat model CT2 dari `model_dir` (berisi `model.bin`, `config.json`, tokenizer, dst).
     pub fn new(
         model_dir: &std::path::Path,
-        tokenizer_path: &std::path::Path,
+        _tokenizer_path: &std::path::Path,
         device: crate::config::PerfProfile,
     ) -> Result<Self, EngineError> {
-        use ct2rs::TranslatorConfig;
-
-        let compute = match device {
-            crate::config::PerfProfile::UltraFast => ct2rs::ComputeType::Auto,
-            _ => ct2rs::ComputeType::Auto,
+        let mut config = ct2rs::Config::default();
+        config.compute_type = match device {
+            crate::config::PerfProfile::UltraFast => ct2rs::ComputeType::INT8,
+            _ => ct2rs::ComputeType::DEFAULT,
         };
-        let config = TranslatorConfig::new(model_dir)
-            .map_err(|e| EngineError::Inference {
-                engine: "ct2rs",
-                message: format!("config: {e:?}"),
-            })?
-            .with_compute_type(compute);
 
-        let translator = ct2rs::Translator::new(&config).map_err(|e| EngineError::Inference {
-            engine: "ct2rs",
-            message: format!("load translator: {e:?}"),
-        })?;
-
-        let tokenizer = ct2rs::tokenizers::Tokenizer::from_file(tokenizer_path).map_err(|e| {
-            EngineError::Inference {
+        let translator =
+            ct2rs::Translator::new(model_dir, &config).map_err(|e| EngineError::Inference {
                 engine: "ct2rs",
-                message: format!("load tokenizer: {e:?}"),
-            }
-        })?;
+                message: format!("load translator: {e:?}"),
+            })?;
 
         Ok(Self {
             translator,
-            tokenizer,
             target_prefix: Vec::new(),
         })
     }
@@ -194,34 +176,25 @@ impl TranslatorEngine for CTranslate2Translator {
         source_lang: &str,
         target_lang: &str,
     ) -> Result<String, EngineError> {
-        // Framework NLLB/M2M memakai token prefiks bahasa, mis. ">>ind<<".
-        // Untuk model OPUS-MT biasanya sumber/target sudah melekat di model;
-        // jadi prefix ini opsional (kosongkan bila tidak diperlukan).
-        let _ = (source_lang, target_lang, &self.target_prefix);
+        let _ = (source_lang, target_lang);
+        let options = ct2rs::TranslationOptions::<String, String>::default();
 
-        let output = self
-            .translator
-            .translate_batch(
-                &[[text.to_string()]],
-                &self.target_prefix,
-                None,
+        let output = if self.target_prefix.is_empty() {
+            self.translator.translate_batch(&[text], &options, None)
+        } else {
+            self.translator.translate_batch_with_target_prefix(
+                &[text],
+                &vec![self.target_prefix.clone()],
+                &options,
                 None,
             )
-            .map_err(|e| EngineError::Inference {
-                engine: "ct2rs",
-                message: format!("translate: {e:?}"),
-            })?;
+        }
+        .map_err(|e| EngineError::Inference {
+            engine: "ct2rs",
+            message: format!("translate: {e:?}"),
+        })?;
 
-        // Gunakan tokenizer untuk decoding bila tokenisasi manual diminta;
-        // `translate_batch` menerima teks & mengembalikan teks, jadi cukup ambil
-        // hasil pertama. `tokenizer` disimpan untuk mendukung mode token-level.
-        let _ = &self.tokenizer;
-        let out = output
-            .into_iter()
-            .next()
-            .and_then(|mut v| v.drain(..).next())
-            .unwrap_or_default();
-
+        let out = output.into_iter().next().map(|(s, _)| s).unwrap_or_default();
         Ok(out)
     }
 

@@ -22,6 +22,21 @@
 //! kontrol tidak bisa diklik saat mode ini aktif, ada **hotkey `F8`** untuk
 //! mematikannya kembali (klik ulang jendela overlay untuk memunculkan kontrol).
 //!
+//! ## Menggeser posisi & mengubah ukuran panel
+//!
+//! Jendela tanpa dekorasi tidak punya title bar bawaan OS, jadi **seluruh
+//! permukaan panel** berperan sebagai pegangan geser: klik-kiri-tahan di mana
+//! pun (termasuk di atas tombol — tombol hanya merasakan klik, bukan seret)
+//! lalu seret memicu `ViewportCommand::StartDrag` dan OS yang memindahkan
+//! jendela mengikuti kursor.
+//!
+//! Di pojok kanan bawah ada **grip resize** (tiga garis diagonal): seret grip
+//! untuk mengubah ukuran panel, dibatasi minimum 360×96 pt agar kontrol tetap
+//! muat. Ukuran diubah lewat `ViewportCommand::InnerSize`.
+//!
+//! Saat click-through aktif panel tidak menerima klik sama sekali — matikan
+//! dulu dengan `F8` untuk menggeser atau mengubah ukuran.
+//!
 //! ## Repaint reaktif
 //!
 //! egui hanya menggambar ulang saat ada input/kirim repaint eksplisit. Selama
@@ -293,38 +308,55 @@ impl eframe::App for SubtitleOverlayApp {
             .inner_margin(egui::Margin::same(12.0))
             .rounding(Rounding::same(10.0));
 
+        // Siapkan teks sebelum closure agar pinjaman `self` tetap sederhana.
+        let original = self
+            .subtitle
+            .as_ref()
+            .map(|s| s.original_text.clone())
+            .unwrap_or_default();
+        let translated = self
+            .subtitle
+            .as_ref()
+            .map(|s| s.display_text().to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| {
+                if self.paused {
+                    "⏸ dijeda".to_string()
+                } else {
+                    "…".to_string()
+                }
+            });
+
         egui::CentralPanel::default()
             .frame(egui::Frame::none())
             .show(ctx, |ui| {
+                let full_rect = ui.max_rect();
+
+                // --- (1) Pegangan geser: SELURUH permukaan jendela ---
+                // Didaftarkan SEBELUM widget lain supaya tombol/kombo (ditambah
+                // belakangan = di atas dalam hit-test) tetap menerima kliknya.
+                // Tombol hanya merasakan klik, bukan seret, jadi seret dari
+                // mana pun di panel memindahkan jendela.
+                let window_drag = ui
+                    .interact(full_rect, ui.id().with("window_drag"), egui::Sense::drag())
+                    .on_hover_cursor(egui::CursorIcon::Grab)
+                    .on_hover_text("Seret untuk memindahkan panel");
+                if window_drag.drag_started_by(egui::PointerButton::Primary) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+
                 panel.show(ui, |ui| {
                     ui.set_width(ui.available_width());
 
                     // --- Teks asli (kecil, abu-abu) ---
-                    let original = self
-                        .subtitle
-                        .as_ref()
-                        .map(|s| s.original_text.clone())
-                        .unwrap_or_default();
                     if !original.is_empty() {
-                        ui.label(RichText::new(original).size(14.0).color(TEXT_SUB));
+                        ui.label(RichText::new(&original).size(14.0).color(TEXT_SUB));
                         ui.add_space(2.0);
                     }
 
                     // --- Teks terjemahan (besar, putih, tebal) ---
-                    let translated = self
-                        .subtitle
-                        .as_ref()
-                        .map(|s| s.display_text().to_string())
-                        .filter(|t| !t.is_empty())
-                        .unwrap_or_else(|| {
-                            if self.paused {
-                                "⏸ dijeda".to_string()
-                            } else {
-                                "…".to_string()
-                            }
-                        });
                     ui.label(
-                        RichText::new(translated)
+                        RichText::new(&translated)
                             .size(28.0)
                             .strong()
                             .color(TEXT_MAIN),
@@ -334,6 +366,46 @@ impl eframe::App for SubtitleOverlayApp {
                     ui.separator();
                     self.controls(ui);
                 });
+
+                // --- (2) Grip resize di pojok kanan bawah ---
+                // Didaftarkan TERAKHIR supaya memenangkan hit-test di pojok.
+                let grip = 14.0_f32;
+                let grip_rect = egui::Rect::from_min_size(
+                    full_rect.max - egui::Vec2::splat(grip),
+                    egui::Vec2::splat(grip),
+                );
+                let grip_resp = ui
+                    .interact(
+                        grip_rect,
+                        ui.id().with("resize_grip"),
+                        egui::Sense::click_and_drag(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::ResizeNwSe)
+                    .on_hover_text("Seret untuk mengubah ukuran panel");
+                if grip_resp.dragged() {
+                    if let Some(p) = ctx.pointer_interact_pos() {
+                        // Posisi pointer = sudut kiri-atas jendela + ukuran baru.
+                        let w = (p.x - full_rect.min.x + grip * 0.5).clamp(360.0, 1920.0);
+                        let h = (p.y - full_rect.min.y + grip * 0.5).clamp(96.0, 1080.0);
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+                    }
+                }
+                // Penanda visual: tiga garis diagonal (menyala saat hover/seret).
+                let grip_color = if grip_resp.hovered() || grip_resp.dragged() {
+                    ACCENT
+                } else {
+                    TEXT_SUB
+                };
+                for i in 0..3 {
+                    let o = i as f32 * 4.0 + 4.0;
+                    ui.painter().line_segment(
+                        [
+                            grip_rect.max - egui::vec2(o, 2.0),
+                            grip_rect.max - egui::vec2(2.0, o),
+                        ],
+                        egui::Stroke::new(1.5_f32, grip_color),
+                    );
+                }
             });
 
         // Repaint reaktif agar subtitle baru segera tampil.

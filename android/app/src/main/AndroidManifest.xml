@@ -4,6 +4,9 @@
     <!-- Rekam audio (suara dalam aplikasi lewat MediaProjection). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- Diperlukan untuk mengunduh model terjemahan ML Kit & fallback translate online. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Foreground service untuk menangkap audio selama aplikasi di background. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
@@ -16,6 +19,8 @@
 
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="Live Translator"
         android:supportsRtl="true"
         android:theme="@style/Theme.LiveTranslator">
