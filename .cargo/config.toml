@@ -1,10 +1,15 @@
 # Konfigurasi Cargo khusus proyek.
 #
-# ct2rs (CTranslate2) build.rs memaksa static CRT (/MT) di Windows:
-#   cmake.profile("Release").cxxflag("/EHsc").static_crt(true);
-# Rust target x86_64-pc-windows-msvc default ke dynamic CRT (/MD).
-# Mencampur objek /MT dan /MD memicu LNK2038 (RuntimeLibrary mismatch)
-# + LNK2005 (simbol ganda msvcprt vs libcpmt). Solusi resmi dari README
-# ct2rs: paksa seluruh grafik build ke CRT statis.
-[target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+# CATATAN CRT (Windows/MSVC):
+# - `whisper-rs-sys` membangun whisper.cpp lewat CMake dengan CRT dinamis (/MD),
+#   sama seperti default Rust → cocok, tidak perlu flag khusus.
+# - `ct2rs` (fitur `local-translate`) memaksa /MT di build.rs-nya. Mencampur /MT
+#   dan /MD memicu LNK2038 (RuntimeLibrary mismatch). Bila ingin membangun fitur
+#   itu di Windows, aktifkan CRT statis agar seluruh grafik /MT:
+#
+#     RUSTFLAGS="-C target-feature=+crt-static" \
+#       cargo build -p desktop-win --features local-translate
+#
+#   Jangan dipasang permanen di sini: build default (whisper + online-translate)
+#   akan gagal link karena objek /MD membutuhkan impor CRT dinamis (__imp_fmaxf, …).
+

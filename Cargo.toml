@@ -1,9 +1,10 @@
 # =============================================================================
 # Live Translator — Cargo Workspace Root
 # -----------------------------------------------------------------------------
-# Aplikasi penerjemah audio-ke-teks realtime yang 100% offline & gratis.
-# Tidak ada dependency jaringan/HTTP (tanpa reqwest/tokio) — semua proses
-# (resampling, VAD, STT, terjemahan) berjalan lokal di perangkat.
+# Aplikasi penerjemah audio-ke-teks realtime & gratis.
+# Secara default semua proses (resampling, VAD, STT, terjemahan lokal) berjalan
+# di perangkat. Fitur opsional `online-translate` menambah penerjemah HTTP
+# (gtx/clients5/MyMemory) sebagai cadangan bila model lokal tidak tersedia.
 # =============================================================================
 [workspace]
 resolver = "2"
@@ -30,6 +31,11 @@ ort = "2.0.0-rc.9"
 whisper-rs = "0.16"
 sherpa-rs = "0.6"
 ct2rs = "0.9"
+
+# Penerjemah daring (opsional, fitur `online-translate`). `ureq` dipilih agar
+# tetap sinkron — worker terjemahan berjalan di thread biasa, tanpa runtime async.
+ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
+serde_json = "1"
 
 # -----------------------------------------------------------------------------
 # Profil build: optimasi penuh + LTO untuk build release (penting untuk inferensi

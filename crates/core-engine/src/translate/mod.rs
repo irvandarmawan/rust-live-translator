@@ -1,15 +1,25 @@
-//! Terjemahan teks lokal (machine translation) — trait [`TranslatorEngine`].
+//! Terjemahan teks (machine translation) — trait [`TranslatorEngine`].
 //!
-//! Semua terjemahan berjalan offline. Bila bahasa sumber == bahasa tujuan,
-//! terjemahan **dilewati** sepenuhnya lewat [`translate_if_needed`] (tidak ada
-//! biaya inferensi, `is_skipped_translation = true`).
+//! Bila bahasa sumber == bahasa tujuan, terjemahan **dilewati** sepenuhnya
+//! lewat [`translate_if_needed`] (tidak ada biaya inferensi,
+//! `is_skipped_translation = true`).
 //!
-//! | Implementasi                 | Feature            | Keterangan                      |
-//! | ---------------------------- | ------------------ | ------------------------------- |
-//! | [`MockTranslatorEngine`]     | (selalu)           | Dummy untuk uji pipeline        |
-//! | [`CTranslate2Translator`]    | `local-translate`  | ct2rs (NLLB/M2M/OPUS-MT)        |
+//! | Implementasi              | Feature            | Keterangan                       |
+//! | ------------------------- | ------------------ | -------------------------------- |
+//! | [`MockTranslatorEngine`]  | (selalu)           | Dummy untuk uji pipeline         |
+//! | [`CTranslate2Translator`] | `local-translate`  | ct2rs (NLLB/M2M/OPUS-MT) offline |
+//! | [`OnlineTranslator`]      | `online-translate` | gtx → clients5 → MyMemory (HTTP) |
+//!
+//! Urutan pemilihan diatur [`crate::config::TranslatorMode`] (default `Auto`:
+//! model lokal bila ada, lalu daring bila fitur aktif, terakhir mock).
 
 use crate::types::EngineError;
+
+#[cfg(feature = "online-translate")]
+mod online;
+
+#[cfg(feature = "online-translate")]
+pub use online::OnlineTranslator;
 
 /// Trait terjemahan. Semua implementasi `Send` agar bisa dipindah ke worker.
 pub trait TranslatorEngine: Send {
@@ -207,22 +217,53 @@ impl TranslatorEngine for CTranslate2Translator {
 // Factory
 // =========================================================================
 
-/// Buat translator sesuai fitur & model yang tersedia. Default: Mock.
+/// Buat translator sesuai [`TranslatorMode`](crate::config::TranslatorMode),
+/// fitur yang dikompilasi, dan model yang tersedia.
+///
+/// Urutan `Auto`: model CT2 lokal → daring (`online-translate`) → mock.
 #[allow(unused_variables)]
 pub fn create_translator(
     cfg: &crate::config::EngineConfig,
 ) -> Result<Box<dyn TranslatorEngine>, EngineError> {
+    use crate::config::TranslatorMode;
+
+    let mode = cfg.translator;
+    let wants_local = matches!(mode, TranslatorMode::Auto | TranslatorMode::Local);
+
     #[cfg(feature = "local-translate")]
-    {
+    if wants_local {
         let model_dir = cfg.model_dir.join("translate");
-        let tokenizer = cfg.model_dir.join("translate").join("tokenizer.json");
-        if model_dir.join("model.bin").exists() && tokenizer.exists() {
-            return Ok(Box::new(CTranslate2Translator::new(
-                &model_dir,
-                &tokenizer,
-                cfg.profile,
-            )?));
+        let tokenizer = model_dir.join("tokenizer.json");
+        let tokenizer_ok = std::fs::metadata(&tokenizer)
+            .map(|m| m.len() > 100)
+            .unwrap_or(false);
+        if model_dir.join("model.bin").exists() && tokenizer_ok {
+            match CTranslate2Translator::new(&model_dir, &tokenizer, cfg.profile) {
+                Ok(t) => return Ok(Box::new(t)),
+                Err(e) if mode == TranslatorMode::Local => return Err(e),
+                Err(e) => eprintln!("[translate] model lokal gagal dimuat: {e} — coba backend lain"),
+            }
+        } else if mode == TranslatorMode::Local {
+            return Err(EngineError::ModelNotFound(format!(
+                "{} (butuh model.bin + tokenizer.json valid)",
+                model_dir.display()
+            )));
         }
+    }
+
+    #[cfg(not(feature = "local-translate"))]
+    if mode == TranslatorMode::Local {
+        return Err(EngineError::FeatureDisabled("local-translate"));
+    }
+
+    #[cfg(feature = "online-translate")]
+    if matches!(mode, TranslatorMode::Auto | TranslatorMode::Online) {
+        return Ok(Box::new(OnlineTranslator::new()));
+    }
+
+    #[cfg(not(feature = "online-translate"))]
+    if mode == TranslatorMode::Online {
+        return Err(EngineError::FeatureDisabled("online-translate"));
     }
 
     Ok(Box::new(MockTranslatorEngine::default()))

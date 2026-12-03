@@ -1088,8 +1088,10 @@ dependencies = [
  "ort",
  "ringbuf",
  "rubato",
+ "serde_json",
  "sherpa-rs",
  "thiserror 2.0.21",
+ "ureq 2.12.1",
  "whisper-rs",
 ]
 
@@ -5042,6 +5044,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "02d1a66277ed75f640d608235660df48c8e3c19f3b4edb6a263315626cc3c01d"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "log",
  "once_cell",
  "rustls",
@@ -5544,6 +5547,8 @@ dependencies = [
 [[package]]
 name = "whisper-rs-sys"
 version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6986c0fe081241d391f09b9a071fbcbb59720c3563628c3c829057cf69f2a56f"
 dependencies = [
  "bindgen 0.72.1",
  "cfg-if",

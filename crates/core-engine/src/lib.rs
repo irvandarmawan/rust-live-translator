@@ -46,10 +46,12 @@ pub mod types;
 pub mod vad;
 
 // --- Re-export tipe & trait utama untuk kenyamanan pemanggil ----------------
-pub use config::{AudioSourceMode, EngineConfig, PerfProfile};
+pub use config::{AudioSourceMode, EngineConfig, PerfProfile, TranslatorMode};
 pub use pipeline::{PipelineHandle, CHANNEL_CAPACITY};
 pub use stt::{SttEngine, SttResult};
-pub use translate::{translate_if_needed, TranslatorEngine};
+pub use translate::{create_translator, translate_if_needed, TranslatorEngine};
+#[cfg(feature = "online-translate")]
+pub use translate::OnlineTranslator;
 pub use types::{AudioSegment, EngineError, SubtitleEvent};
 pub use vad::{SileroVadProcessor, VadBackend, VadState};
 

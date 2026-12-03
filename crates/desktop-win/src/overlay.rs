@@ -65,6 +65,17 @@ const TEXT_MAIN: Color32 = Color32::WHITE;
 const TEXT_SUB: Color32 = Color32::from_rgb(0xb0, 0xb4, 0xba);
 /// Warna aksen (status aktif).
 const ACCENT: Color32 = Color32::from_rgb(0x5c, 0xd6, 0x7a);
+/// Warna peringatan (terjemahan gagal / backend mock).
+const WARN: Color32 = Color32::from_rgb(0xf5, 0xc2, 0x42);
+
+/// Bahasa audio sumber yang bisa dipilih (selain deteksi otomatis).
+pub const AUDIO_LANGS: &[(&str, &str)] = &[
+    ("auto", "Auto"),
+    ("en", "EN"),
+    ("zh", "ZH"),
+    ("ja", "JA"),
+    ("ko", "KO"),
+];
 
 /// Bahasa tujuan yang didukung bar kontrol.
 pub const TARGET_LANGS: &[(&str, &str)] = &[
@@ -85,6 +96,9 @@ pub const TARGET_LANGS: &[(&str, &str)] = &[
 pub enum UiCommand {
     /// Ganti bahasa tujuan terjemahan (kode ISO-639-1).
     SetTargetLang(String),
+    /// Ganti bahasa audio sumber (`None` = deteksi otomatis). STT membaca
+    /// bahasa saat spawn → pipeline di-respawn.
+    SetSourceLang(Option<String>),
     /// Ganti sumber audio (`SystemLoopback` ↔ `Microphone`).
     SetAudioSource(AudioSourceMode),
     /// Pause / resume konsumsi audio (pipeline tetap hidup).
@@ -111,6 +125,8 @@ pub struct SubtitleOverlayApp {
     live_status: Receiver<String>,
 
     target_lang: String,
+    /// Bahasa audio sumber; `None` = deteksi otomatis.
+    source_lang: Option<String>,
     audio_source: AudioSourceMode,
     click_through: bool,
     paused: bool,
@@ -125,6 +141,7 @@ impl SubtitleOverlayApp {
     /// `Receiver<UiCommand>` & `Sender<SubtitleEvent>`/`Sender<String>`.
     pub fn new(
         target_lang: impl Into<String>,
+        source_lang: Option<String>,
         audio_source: AudioSourceMode,
     ) -> (Self, Receiver<UiCommand>, Sender<SubtitleEvent>, Sender<String>) {
         let (cmd_tx, cmd_rx) = unbounded();
@@ -135,6 +152,7 @@ impl SubtitleOverlayApp {
             subtitle_rx: sub_rx,
             live_status: status_rx,
             target_lang: target_lang.into(),
+            source_lang,
             audio_source,
             click_through: false,
             paused: false,
@@ -209,6 +227,45 @@ impl SubtitleOverlayApp {
                         self.target_lang = (*code).to_string();
                         let _ = self.cmd_tx.send(UiCommand::SetTargetLang(self.target_lang.clone()));
                     }
+                }
+            }
+
+            ui.separator();
+
+            // --- Pilih bahasa audio sumber (auto/EN/ZH/JA/KO) ---
+            ui.label(RichText::new("Audio").color(TEXT_SUB).small());
+            let current_src = self.source_lang.clone().unwrap_or_else(|| "auto".to_string());
+            for (code, label) in AUDIO_LANGS {
+                let selected = current_src == *code;
+                let btn = egui::Button::new(
+                    RichText::new(*label)
+                        .small()
+                        .color(if selected { Color32::BLACK } else { TEXT_SUB }),
+                )
+                .fill(if selected {
+                    ACCENT
+                } else {
+                    Color32::from_rgb(0x1e, 0x1e, 0x1e)
+                })
+                .rounding(Rounding::same(4.0));
+                if ui
+                    .add(btn)
+                    .on_hover_text(if *code == "auto" {
+                        "Deteksi bahasa otomatis"
+                    } else {
+                        "Paksa bahasa audio (lebih akurat & cepat)"
+                    })
+                    .clicked()
+                    && !selected
+                {
+                    self.source_lang = if *code == "auto" {
+                        None
+                    } else {
+                        Some((*code).to_string())
+                    };
+                    let _ = self
+                        .cmd_tx
+                        .send(UiCommand::SetSourceLang(self.source_lang.clone()));
                 }
             }
 
@@ -314,18 +371,21 @@ impl eframe::App for SubtitleOverlayApp {
             .as_ref()
             .map(|s| s.original_text.clone())
             .unwrap_or_default();
-        let translated = self
+        // Status jujur: jangan tampilkan teks asli seolah-olah terjemahan.
+        let engine = self
             .subtitle
             .as_ref()
-            .map(|s| s.display_text().to_string())
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| {
-                if self.paused {
-                    "⏸ dijeda".to_string()
-                } else {
-                    "…".to_string()
-                }
-            });
+            .map(|s| s.translation_engine.as_str())
+            .unwrap_or("");
+        let failed = engine == "error";
+        let is_mock = engine == "mock";
+        let skipped = engine == "skip";
+        let translated = match self.subtitle.as_ref() {
+            Some(_) if failed => String::new(),
+            Some(s) => s.display_text().to_string(),
+            None if self.paused => "⏸ dijeda".to_string(),
+            None => "…".to_string(),
+        };
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none())
@@ -355,12 +415,38 @@ impl eframe::App for SubtitleOverlayApp {
                     }
 
                     // --- Teks terjemahan (besar, putih, tebal) ---
-                    ui.label(
-                        RichText::new(&translated)
-                            .size(28.0)
-                            .strong()
-                            .color(TEXT_MAIN),
-                    );
+                    if !translated.is_empty() {
+                        ui.label(
+                            RichText::new(&translated)
+                                .size(28.0)
+                                .strong()
+                                .color(TEXT_MAIN),
+                        );
+                    }
+
+                    // --- Peringatan jujur saat terjemahan tidak benar-benar jalan ---
+                    if failed {
+                        ui.label(
+                            RichText::new("⚠ Terjemahan gagal — periksa koneksi internet")
+                                .size(16.0)
+                                .color(WARN),
+                        );
+                    } else if is_mock {
+                        ui.label(
+                            RichText::new(
+                                "⚠ Backend mock aktif — teks di atas belum diterjemahkan \
+                                 (pakai --features online-translate atau model lokal)",
+                            )
+                            .size(12.0)
+                            .color(WARN),
+                        );
+                    } else if skipped {
+                        ui.label(
+                            RichText::new("· bahasa sumber sama dengan tujuan")
+                                .size(12.0)
+                                .color(TEXT_SUB),
+                        );
+                    }
 
                     ui.add_space(8.0);
                     ui.separator();
@@ -439,7 +525,7 @@ pub fn run(
     audio_source: AudioSourceMode,
     _handle: Option<Arc<PipelineHandle>>,
 ) -> eframe::Result<()> {
-    let (app, _cmd_rx, _sub_tx, _status_tx) = SubtitleOverlayApp::new(target_lang, audio_source);
+    let (app, _cmd_rx, _sub_tx, _status_tx) = SubtitleOverlayApp::new(target_lang, None, audio_source);
     eframe::run_native(
         "live-translator-overlay",
         native_options(),
@@ -460,6 +546,7 @@ mod tests {
             translated_text: "halo dunia".into(),
             timestamp_ms: 1_000,
             is_skipped_translation: false,
+            translation_engine: "online".into(),
         }
     }
 
@@ -470,6 +557,12 @@ mod tests {
     }
 
     #[test]
+    fn audio_langs_cover_spec() {
+        let codes: Vec<&str> = AUDIO_LANGS.iter().map(|(c, _)| *c).collect();
+        assert_eq!(codes, vec!["auto", "en", "zh", "ja", "ko"]);
+    }
+
+    #[test]
     fn audio_source_labels() {
         assert_eq!(audio_source_label(AudioSourceMode::SystemLoopback), "Loopback");
         assert_eq!(audio_source_label(AudioSourceMode::Microphone), "Mic");
@@ -477,8 +570,10 @@ mod tests {
 
     #[test]
     fn app_receives_subtitle_and_defaults() {
-        let (mut app, _cmd_rx, sub_tx, status_tx) = SubtitleOverlayApp::new("id", AudioSourceMode::SystemLoopback);
+        let (mut app, _cmd_rx, sub_tx, status_tx) =
+            SubtitleOverlayApp::new("id", None, AudioSourceMode::SystemLoopback);
         assert_eq!(app.target_lang, "id");
+        assert!(app.source_lang.is_none());
         assert!(!app.click_through);
         assert!(!app.paused);
 

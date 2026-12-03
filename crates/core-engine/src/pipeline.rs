@@ -90,6 +90,8 @@ pub struct PipelineHandle {
     input_rate: Arc<std::sync::atomic::AtomicU32>,
     /// Receiver hasil akhir untuk `poll_subtitle`.
     subtitle_rx: Receiver<SubtitleEvent>,
+    /// Ringkasan backend aktif, mis. `"whisper+online"` (untuk status UI).
+    backends: String,
     /// Flag shutdown bersama.
     running: Arc<AtomicBool>,
     /// Handle thread worker (dijoin saat shutdown).
@@ -125,6 +127,9 @@ impl PipelineHandle {
         translator: Box<dyn TranslatorEngine>,
     ) -> Result<Self, EngineError> {
         let running = Arc::new(AtomicBool::new(true));
+
+        // Nama backend diambil sebelum trait object dipindah ke worker.
+        let backends = format!("{}+{}", stt.backend_name(), translator.backend_name());
 
         // Buffer audio ~2 detik pada sample rate input (min 48 kHz): cukup tahan jitter, tetap responsif.
         let ring_cap = cfg.input_sample_rate.max(48_000) as usize * 2;
@@ -180,6 +185,7 @@ impl PipelineHandle {
             audio_tx: Mutex::new(audio_tx),
             input_rate,
             subtitle_rx: sub_rx,
+            backends,
             running,
             workers: vec![w1, w2, w3],
         })
@@ -240,6 +246,14 @@ impl PipelineHandle {
     /// `true` bila pipeline masih berjalan.
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::Relaxed)
+    }
+
+    /// Ringkasan backend aktif, mis. `"whisper+online"` atau `"mock+mock"`.
+    ///
+    /// UI memakainya untuk status jujur — pengguna tahu apakah suara benar-benar
+    /// ditranskripsi dan diterjemahkan, bukan sekadar demo.
+    pub fn backends(&self) -> &str {
+        &self.backends
     }
 }
 
@@ -384,6 +398,11 @@ fn worker_translate(
             &cfg.target_lang,
         ) {
             Ok((translated, skipped)) => {
+                let engine = if skipped {
+                    "skip".to_string()
+                } else {
+                    translator.backend_name().to_string()
+                };
                 let event = SubtitleEvent {
                     id: next_id,
                     detected_lang: stt.detected_lang.clone(),
@@ -392,11 +411,29 @@ fn worker_translate(
                     translated_text: translated,
                     timestamp_ms: now_ms(),
                     is_skipped_translation: skipped,
+                    translation_engine: engine,
                 };
                 next_id += 1;
                 send_drop_oldest(&sub_tx, &sub_rx, event);
             }
-            Err(e) => eprintln!("[worker-tr] terjemahan gagal: {e}"),
+            Err(e) => {
+                // Jangan pernah menyamarkan teks asli sebagai terjemahan:
+                // kirim event dengan teks kosong + penanda "error" agar UI
+                // menampilkan peringatan yang jujur.
+                eprintln!("[worker-tr] terjemahan gagal: {e}");
+                let event = SubtitleEvent {
+                    id: next_id,
+                    detected_lang: stt.detected_lang.clone(),
+                    target_lang: cfg.target_lang.clone(),
+                    original_text: stt.text,
+                    translated_text: String::new(),
+                    timestamp_ms: now_ms(),
+                    is_skipped_translation: false,
+                    translation_engine: "error".to_string(),
+                };
+                next_id += 1;
+                send_drop_oldest(&sub_tx, &sub_rx, event);
+            }
         }
     }
 }
@@ -457,6 +494,8 @@ mod tests {
         assert_eq!(ev.detected_lang, "en");
         assert_eq!(ev.target_lang, "id");
         assert!(!ev.is_skipped_translation);
+        assert_eq!(ev.translation_engine, "mock");
+        assert_eq!(handle.backends(), "mock+mock");
 
         handle.shutdown();
     }
@@ -487,6 +526,57 @@ mod tests {
         let ev = got.expect("harus ada subtitle");
         assert!(ev.is_skipped_translation);
         assert_eq!(ev.translated_text, "halo dunia");
+        assert_eq!(ev.translation_engine, "skip");
+
+        handle.shutdown();
+    }
+
+    /// Translator yang selalu gagal — pipeline harus mengirim event bertanda
+    /// `error` dengan teks kosong (bukan teks asli yang menyamar).
+    struct FailingTranslator;
+
+    impl TranslatorEngine for FailingTranslator {
+        fn translate(
+            &mut self,
+            _text: &str,
+            _source_lang: &str,
+            _target_lang: &str,
+        ) -> Result<String, EngineError> {
+            Err(EngineError::Other("jaringan mati".into()))
+        }
+
+        fn backend_name(&self) -> &'static str {
+            "online"
+        }
+    }
+
+    #[test]
+    fn pipeline_marks_translation_error_honestly() {
+        let cfg = EngineConfig {
+            target_lang: "id".into(),
+            ..Default::default()
+        };
+        let handle = PipelineHandle::spawn_with(
+            cfg,
+            Box::new(MockSttEngine::new("hello", "en")),
+            Box::new(FailingTranslator),
+        )
+        .expect("spawn");
+
+        feed_speech(&handle, 1);
+
+        let mut got = None;
+        for _ in 0..60 {
+            if let Some(ev) = handle.poll_subtitle() {
+                got = Some(ev);
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let ev = got.expect("event error tetap dikirim");
+        assert_eq!(ev.translation_engine, "error");
+        assert!(ev.translated_text.is_empty(), "teks asli tidak boleh menyamar");
+        assert_eq!(ev.original_text, "hello");
 
         handle.shutdown();
     }

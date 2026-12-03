@@ -40,6 +40,38 @@ impl Default for AudioSourceMode {
     }
 }
 
+/// Backend terjemahan yang dipilih.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TranslatorMode {
+    /// Otomatis: model lokal bila ada → daring (fitur `online-translate`) → mock.
+    Auto,
+    /// Paksa model CTranslate2 lokal (gagal bila model tidak lengkap).
+    Local,
+    /// Paksa penerjemah daring (gtx → clients5 → MyMemory).
+    Online,
+    /// Dummy untuk uji pipeline — tidak menerjemahkan sungguhan.
+    Mock,
+}
+
+impl Default for TranslatorMode {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl TranslatorMode {
+    /// Parse nilai CLI (`auto|local|online|mock`).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" | "otomatis" => Some(Self::Auto),
+            "local" | "offline" | "ct2" | "ct2rs" => Some(Self::Local),
+            "online" | "daring" | "http" => Some(Self::Online),
+            "mock" | "dummy" => Some(Self::Mock),
+            _ => None,
+        }
+    }
+}
+
 /// Konfigurasi lengkap engine.
 ///
 /// Gunakan `..Default::default()` untuk nilai default yang sudah dituning:
@@ -54,6 +86,9 @@ pub struct EngineConfig {
     pub source_lang: Option<String>,
     /// Kode bahasa tujuan terjemahan (ISO-639-1), default `"id"`.
     pub target_lang: String,
+    /// Backend terjemahan: `Auto` (lokal → daring → mock), `Local`, `Online`,
+    /// atau `Mock`. Default: `Auto`.
+    pub translator: TranslatorMode,
     /// Profil performa.
     pub profile: PerfProfile,
     /// Sumber audio.
@@ -79,6 +114,7 @@ impl Default for EngineConfig {
             model_dir: PathBuf::from("models"),
             source_lang: None,
             target_lang: "id".to_string(),
+            translator: TranslatorMode::Auto,
             profile: PerfProfile::Balanced,
             audio_source: AudioSourceMode::SystemLoopback,
             vad_threshold: 0.5,

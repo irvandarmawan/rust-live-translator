@@ -287,6 +287,7 @@ mod tests {
             translated_text: "halo".into(),
             timestamp_ms: 1234,
             is_skipped_translation: false,
+            translation_engine: "online".into(),
         };
         let ffi = FfiSubtitle::from(ev.clone());
         assert_eq!(ffi.id, 42);

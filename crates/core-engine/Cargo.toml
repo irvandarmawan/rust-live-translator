@@ -21,6 +21,8 @@ ort = { workspace = true, optional = true }
 whisper-rs = { workspace = true, optional = true }
 sherpa-rs = { workspace = true, optional = true }
 ct2rs = { workspace = true, optional = true }
+ureq = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [features]
 # Default: pipeline bisa diuji penuh tanpa model (mock STT & translator).
@@ -43,3 +45,7 @@ sensevoice = ["dep:sherpa-rs", "dep:ort"]
 
 # Terjemahan lokal via CTranslate2.
 local-translate = ["dep:ct2rs"]
+
+# Terjemahan daring (gtx → clients5 → MyMemory) tanpa kunci API. Dipakai bila
+# model lokal tidak ada; butuh internet saat menerjemahkan.
+online-translate = ["dep:ureq", "dep:serde_json"]

@@ -13,10 +13,16 @@ crossbeam-channel = { workspace = true }
 anyhow = { workspace = true }
 
 [features]
-default = []
+# Default = langsung bisa dipakai: Whisper (STT nyata) + terjemahan daring
+# sebagai cadangan. Tanpa dua fitur ini aplikasi hanya menampilkan mock.
+default = ["whisper", "online-translate"]
+# STT Whisper lokal (whisper-rs; butuh cmake + compiler C++ saat build).
+whisper = ["core-engine/whisper"]
 # Whisper + akselerasi GPU Vulkan (butuh Vulkan SDK saat build).
 vulkan = ["core-engine/whisper-vulkan"]
 # STT SenseVoice (sherpa-rs + ONNX Runtime).
 sensevoice = ["core-engine/sensevoice"]
-# Terjemahan lokal CTranslate2 (tanpa model → mock).
+# Terjemahan lokal CTranslate2 (butuh models/translate/ yang valid).
 local-translate = ["core-engine/local-translate"]
+# Terjemahan daring gtx → clients5 → MyMemory (butuh internet saat menerjemahkan).
+online-translate = ["core-engine/online-translate"]

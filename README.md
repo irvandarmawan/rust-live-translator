@@ -86,12 +86,21 @@ cargo test
 | `whisper-vulkan` | Whisper GPU Vulkan | `whisper-rs/vulkan` |
 | `sensevoice` | SenseVoice + Silero VAD ONNX | `sherpa-rs`, `ort` |
 | `local-translate` | Terjemahan lokal CTranslate2 | `ct2rs` |
+| `online-translate` | Terjemahan daring gtx → clients5 → MyMemory | `ureq`, `serde_json` |
 
 ```bash
 cargo build --features whisper                      # Whisper CPU
 cargo build --release --features whisper-vulkan     # Whisper GPU (Windows)
 cargo build --release --features sensevoice,local-translate
+cargo build --release --features online-translate   # terjemahan daring saja
 ```
+
+`crates/desktop-win` mengaktifkan `whisper` + `online-translate` sebagai **default**, jadi
+`cargo run -p desktop-win --release` langsung menghasilkan aplikasi yang menerjemahkan.
+
+> **Windows + `local-translate`:** `ct2rs` memaksa CRT statis (`/MT`) sementara
+> `whisper-rs-sys` memakai CRT dinamis (`/MD`). Bangun fitur itu dengan
+> `RUSTFLAGS="-C target-feature=+crt-static"`; build default tidak memakai flag tersebut.
 
 ## Model Lokal (desktop, folder `models/`)
 
@@ -178,6 +187,51 @@ Catatan build:
 - Beberapa OEM mematikan `AudioPlaybackCapture` — jika subtitle kosong tapi status READY,
   coba pilih "Entire screen" dan pastikan volume media tidak mute.
 
+## Aplikasi Desktop (Windows)
+
+Overlay subtitle transparan yang menempel di atas jendela lain (game, Zoom, browser),
+menangkap **audio sistem** (WASAPI loopback) atau mikrofon.
+
+```bash
+cargo run -p desktop-win --release
+```
+
+Build default sudah memuat `whisper` (STT nyata) + `online-translate` (terjemahan
+daring), jadi aplikasi langsung menerjemahkan tanpa model CTranslate2.
+
+### Opsi CLI
+
+| Opsi | Nilai | Default | Keterangan |
+| --- | --- | --- | --- |
+| `--target` | `id\|en\|ja\|ko\|zh\|ar` | `id` | bahasa tujuan |
+| `--source-lang` | `auto\|en\|zh\|ja\|ko` | `auto` | paksa bahasa audio (lebih akurat & cepat) |
+| `--translator` | `auto\|local\|online\|mock` | `auto` | `auto` = model lokal bila ada → daring |
+| `--model-dir` | path | `./models` | folder `ggml-*.bin`, `silero_vad_v5.onnx` |
+| `--profile` | `ultrafast\|balanced\|high` | `balanced` | jumlah thread CPU |
+| `--source` | `loopback\|mic` | `loopback` | sumber audio |
+| `--selftest` | — | — | uji terjemahan 4 bahasa lalu keluar |
+| `--dry-run` | — | — | cetak konfigurasi efektif lalu keluar |
+
+### Kontrol overlay
+
+- Tombol `ID EN JA KO ZH AR` → ganti bahasa tujuan (pipeline di-respawn).
+- Tombol `Audio` (`Auto/EN/ZH/JA/KO`) → paksa bahasa audio; `Auto` untuk campuran.
+- `Src Loopback|Mic`, `Click-through` (atau **F8**), `Pause` (audio tetap jalan, subtitle dibekukan).
+- Baris besar = terjemahan, baris kecil abu-abu = teks asli.
+- Status kanan bawah = backend nyata yang dipakai, mis. `loopback 48000 Hz · whisper+online`.
+- `⚠ Terjemahan gagal` muncul bila semua penyedia gagal — teks asli **tidak pernah**
+  ditampilkan seolah-olah terjemahan. `⚠ Backend mock aktif` muncul bila build tanpa
+  `whisper`/`online-translate`.
+
+### Verifikasi tanpa jendela
+
+```bash
+cargo run -p desktop-win --release -- --dry-run    # target/source/translator/backend audio
+cargo run -p desktop-win --release -- --selftest   # cetak backend + terjemahkan 4 bahasa
+```
+
+`--selftest` keluar dengan kode error bila **tidak ada** terjemahan yang berhasil.
+
 ## Mesin Terjemahan
 
 `TranslatorHelper` mencoba berurutan sampai ada yang berhasil, lalu meng-cache hasilnya
@@ -193,6 +247,11 @@ Catatan build:
 
 Label yang muncul di UI/overlay: `mlkit`, `online`, `cache`, `skip` (bahasa sumber = tujuan),
 `none` (semua gagal → overlay menampilkan peringatan `⚠ Terjemahan gagal`).
+
+**Desktop (Rust)** memakai rantai yang sama tanpa ML Kit: `create_translator` memilih
+CTranslate2 lokal bila `models/translate/` lengkap (`tokenizer.json` valid), lalu
+`OnlineTranslator` (gtx → clients5 → MyMemory), lalu mock. Label di `SubtitleEvent.translation_engine`:
+`ct2rs`, `online`, `skip`, `error`, `mock`. Mode dipilih lewat `--translator`.
 
 > Status uji endpoint (dari jaringan dev, zh/ja/ko/en → id): gtx ✅, clients5 ✅, MyMemory ✅,
 > lingva ❌ (403 Cloudflare).
@@ -218,6 +277,9 @@ Label yang muncul di UI/overlay: `mlkit`, `online`, `cache`, `skip` (bahasa sumb
 | "Terjemahan offline" tidak muncul | Model ML Kit belum terunduh; butuh Play Services + internet sekali saja. |
 | Build Gradle gagal di `stripDebugSymbols` | Pastikan `.so` hasil `cargo ndk` ada untuk **semua** ABI di `abiFilters`. |
 | APK 240 MB | Normal: 182 MB model Whisper + dua ABI `.so`. Pakai `ggml-base-q5_1` (~57 MB) bila ingin jauh lebih kecil & cepat. |
+| Overlay Windows `⚠ Backend mock aktif` | Build tanpa fitur: pakai `cargo run -p desktop-win --release` (default `whisper` + `online-translate`). |
+| Overlay Windows `⚠ Terjemahan gagal` | Semua penyedia daring gagal (offline/blokir) dan model lokal tidak ada. Jalankan `--selftest` untuk melihat penyebab per penyedia. |
+| Overlay Windows tidak ada audio | `loopback` butuh perangkat output aktif; coba `--source mic` atau cek volume sistem. |
 
 ## Penggunaan (Rust)
 
@@ -255,8 +317,9 @@ fn main() -> anyhow::Result<()> {
 - **Bounded channel (4) dengan drop-oldest** — hasil selalu near-realtime, tidak menumpuk.
 - **Bypass terjemahan** — `source_lang == target_lang` → `is_skipped_translation = true`
   (kecuali aksara teks jelas bukan Latin saat target `id`/`en`).
-- **Terjemahan di sisi Android** — Rust hanya menghasilkan teks STT; penerjemahan dilakukan
-  `TranslatorHelper` (Kotlin) supaya bisa memakai ML Kit on-device.
+- **Terjemahan** — di Android dilakukan `TranslatorHelper` (Kotlin, ML Kit on-device);
+  di desktop dilakukan worker Rust (`core-engine::translate`) memakai CTranslate2 lokal
+  atau `OnlineTranslator`. Keduanya melaporkan mesin yang benar-benar dipakai.
 
 ## Lisensi
 

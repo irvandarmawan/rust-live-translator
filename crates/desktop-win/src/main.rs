@@ -32,7 +32,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
-use core_engine::{AudioSourceMode, EngineConfig, PerfProfile, PipelineHandle, SubtitleEvent};
+use core_engine::{
+    create_translator, translate_if_needed, AudioSourceMode, EngineConfig, PerfProfile,
+    PipelineHandle, SubtitleEvent, TranslatorMode,
+};
 
 pub mod audio_capture;
 pub mod overlay;
@@ -51,11 +54,17 @@ const ENGINE_POLL: Duration = Duration::from_millis(10);
 #[derive(Debug, Clone)]
 pub struct CliArgs {
     pub target: String,
+    /// Bahasa audio sumber (`"auto"` = deteksi otomatis).
+    pub source_lang: String,
+    /// Backend terjemahan pilihan.
+    pub translator: TranslatorMode,
     pub model_dir: String,
     pub profile: PerfProfile,
     pub source: AudioSourceMode,
     /// `--dry-run` → cetak konfigurasi efektif lalu keluar (tanpa jendela/audio).
     pub dry_run: bool,
+    /// `--selftest` → uji terjemahan 4 bahasa lalu keluar (tanpa jendela/audio).
+    pub selftest: bool,
 }
 
 impl Default for CliArgs {
@@ -63,10 +72,13 @@ impl Default for CliArgs {
         let cfg = EngineConfig::default();
         Self {
             target: cfg.target_lang,
+            source_lang: "auto".to_string(),
+            translator: cfg.translator,
             model_dir: cfg.model_dir.to_string_lossy().into_owned(),
             profile: cfg.profile,
             source: cfg.audio_source,
             dry_run: false,
+            selftest: false,
         }
     }
 }
@@ -79,10 +91,22 @@ impl CliArgs {
         while let Some(arg) = it.next() {
             match arg.as_str() {
                 "--target" => out.target = take_value(&mut it, "--target")?,
+                "--source-lang" => {
+                    out.source_lang = take_value(&mut it, "--source-lang")?.to_ascii_lowercase()
+                }
+                "--translator" => {
+                    let raw = take_value(&mut it, "--translator")?;
+                    out.translator = TranslatorMode::parse(&raw).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "backend terjemahan tidak dikenal: {raw} (auto|local|online|mock)"
+                        )
+                    })?;
+                }
                 "--model-dir" => out.model_dir = take_value(&mut it, "--model-dir")?,
                 "--profile" => out.profile = parse_profile(&take_value(&mut it, "--profile")?)?,
                 "--source" => out.source = parse_source(&take_value(&mut it, "--source")?)?,
                 "--dry-run" | "--list" => out.dry_run = true,
+                "--selftest" | "--self-test" => out.selftest = true,
                 "-h" | "--help" => {
                     print_help();
                     std::process::exit(0);
@@ -95,9 +119,16 @@ impl CliArgs {
 
     /// Terapkan ke [`EngineConfig`] (profil → jumlah thread default).
     pub fn to_engine_config(&self) -> EngineConfig {
+        let src = self.source_lang.trim().to_ascii_lowercase();
         let mut cfg = EngineConfig {
             model_dir: self.model_dir.clone().into(),
+            source_lang: if src.is_empty() || src == "auto" {
+                None
+            } else {
+                Some(src)
+            },
             target_lang: self.target.clone(),
+            translator: self.translator,
             profile: self.profile,
             audio_source: self.source,
             ..Default::default()
@@ -130,15 +161,22 @@ fn parse_source(s: &str) -> Result<AudioSourceMode> {
 
 fn print_help() {
     println!(
-        "desktop-win — overlay subtitle realtime (offline)\n\
+        "desktop-win — overlay subtitle realtime (terjemahan otomatis)\n\
          \n\
          USAGE:\n  desktop-win [OPTIONS]\n\
          \n\
          OPTIONS:\n\
            --target <id|en|ja|ko|zh|ar>          Bahasa tujuan terjemahan (default: id)\n\
+           --source-lang <auto|en|zh|ja|ko>      Bahasa audio sumber (default: auto)\n\
+           --translator <auto|local|online|mock> Backend terjemahan (default: auto)\n\
+                                                 auto   = model lokal bila ada, jika tidak daring\n\
+                                                 local  = wajib model CTranslate2 (offline)\n\
+                                                 online = paksa gtx/clients5/MyMemory\n\
+                                                 mock   = teks asli apa adanya (uji UI saja)\n\
            --model-dir <dir>                     Folder model lokal (default: ./models)\n\
            --profile <ultrafast|balanced|high>   Profil performa (default: balanced)\n\
            --source <loopback|mic>               Sumber audio (default: loopback)\n\
+           --selftest                            Uji terjemahan 4 bahasa lalu keluar\n\
            --dry-run                             Cetak konfigurasi efektif lalu keluar\n\
            -h, --help                            Tampilkan bantuan"
     );
@@ -202,19 +240,21 @@ fn start_capture(
     source: AudioSourceMode,
     status_tx: &Sender<String>,
 ) -> Capture {
+    let backends = pipeline.backends().to_string();
     match AudioCapture::start(source, pipeline) {
         Ok(cap) => {
             eprintln!("[engine] capture aktif: {}", cap.description());
             let _ = status_tx.send(format!(
-                "{} {}",
+                "{} {} · {}",
                 overlay::audio_source_label(source),
-                short_rate(&cap.config_summary())
+                short_rate(&cap.config_summary()),
+                backends
             ));
             Some(cap)
         }
         Err(e) => {
             eprintln!("[engine] capture gagal: {e:#} — overlay jalan tanpa audio");
-            let _ = status_tx.send("audio tidak tersedia".to_string());
+            let _ = status_tx.send(format!("audio tidak tersedia · {backends}"));
             None
         }
     }
@@ -261,7 +301,10 @@ fn engine_loop(
     let mut paused = false;
 
     let mut session = spawn_session(&cfg, source, &status_tx);
-    let _ = status_tx.send(if paused { "dijeda" } else { "aktif" }.to_string());
+    // Status awal jujur: sebutkan backend yang benar-benar dipakai pipeline.
+    if session.is_none() {
+        let _ = status_tx.send("engine gagal start".to_string());
+    }
 
     loop {
         // --- Perintah dari overlay ---
@@ -275,6 +318,13 @@ fn engine_loop(
                 if lang != cfg.target_lang {
                     cfg.target_lang = lang;
                     // Worker translator membaca target sekali saat spawn → respawn.
+                    rebuild(&cfg, source, &mut session, &status_tx);
+                }
+            }
+            Ok(UiCommand::SetSourceLang(lang)) => {
+                if lang != cfg.source_lang {
+                    cfg.source_lang = lang;
+                    // Bahasa audio dibaca STT saat spawn → respawn.
                     rebuild(&cfg, source, &mut session, &status_tx);
                 }
             }
@@ -321,6 +371,50 @@ fn engine_loop(
 }
 
 // =========================================================================
+// Self-test terjemahan (tanpa jendela & tanpa audio)
+// =========================================================================
+
+/// Uji nyata rantai terjemahan: cetak backend STT & penerjemah yang dipilih,
+/// lalu terjemahkan satu kalimat dari 4 bahasa. Keluar dengan error bila
+/// tidak ada satu pun yang berhasil — supaya tidak pernah "terlihat jalan"
+/// padahal hanya mock.
+fn run_selftest(cfg: &EngineConfig) -> Result<()> {
+    let stt = core_engine::stt::create_stt_engine(cfg);
+    match stt {
+        Ok(engine) => println!("STT       : {}", engine.backend_name()),
+        Err(e) => println!("STT       : gagal ({e})"),
+    }
+
+    let mut translator = create_translator(cfg).map_err(|e| anyhow::anyhow!("{e}"))?;
+    println!("Terjemahan: {}", translator.backend_name());
+    println!("Tujuan    : {}\n", cfg.target_lang);
+
+    let samples: [(&str, &str); 4] = [
+        ("en", "Hello, how are you today?"),
+        ("zh", "你好，今天过得怎么样？"),
+        ("ja", "こんにちは、今日は元気ですか？"),
+        ("ko", "안녕하세요, 오늘 기분이 어떠세요?"),
+    ];
+
+    let mut ok = 0usize;
+    for (src, text) in samples {
+        match translate_if_needed(&mut *translator, text, src, &cfg.target_lang) {
+            Ok((out, _)) => {
+                ok += 1;
+                println!("✅ {src} → {}  {text}\n   {out}", cfg.target_lang);
+            }
+            Err(e) => println!("❌ {src} → {}  {e}", cfg.target_lang),
+        }
+    }
+
+    println!("\n{ok}/{} berhasil", samples.len());
+    if ok == 0 {
+        anyhow::bail!("tidak ada terjemahan yang berhasil (periksa internet / model lokal)");
+    }
+    Ok(())
+}
+
+// =========================================================================
 // main
 // =========================================================================
 
@@ -330,6 +424,11 @@ fn main() -> Result<()> {
 
     if args.dry_run {
         println!("target        = {}", cfg.target_lang);
+        println!(
+            "source_lang   = {}",
+            cfg.source_lang.as_deref().unwrap_or("auto")
+        );
+        println!("translator    = {:?}", cfg.translator);
         println!("model_dir     = {}", cfg.model_dir.display());
         println!("profile       = {:?}", cfg.profile);
         println!("cpu_threads   = {}", cfg.cpu_threads);
@@ -338,16 +437,25 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    if args.selftest {
+        return run_selftest(&cfg);
+    }
+
     eprintln!(
-        "[main] host audio: {} | target={} profile={:?} model_dir={}",
+        "[main] host audio: {} | target={} source={} translator={:?} profile={:?} model_dir={}",
         audio_capture::host_name(),
         cfg.target_lang,
+        cfg.source_lang.as_deref().unwrap_or("auto"),
+        cfg.translator,
         cfg.profile,
         cfg.model_dir.display()
     );
 
-    let (app, cmd_rx, sub_tx, status_tx) =
-        SubtitleOverlayApp::new(cfg.target_lang.clone(), cfg.audio_source);
+    let (app, cmd_rx, sub_tx, status_tx) = SubtitleOverlayApp::new(
+        cfg.target_lang.clone(),
+        cfg.source_lang.clone(),
+        cfg.audio_source,
+    );
 
     // Thread pemilik pipeline (PipelineHandle tidak lintas-frame UI).
     let engine = EngineThread::spawn(cfg, cmd_rx, sub_tx, status_tx)?;
@@ -374,9 +482,37 @@ mod tests {
     }
 
     #[test]
+    fn parses_source_lang_and_translator() {
+        let args = CliArgs::parse(argv(&[
+            "--source-lang", "JA", "--translator", "online",
+        ]))
+        .unwrap();
+        assert_eq!(args.source_lang, "ja");
+        assert_eq!(args.translator, TranslatorMode::Online);
+        let cfg = args.to_engine_config();
+        assert_eq!(cfg.source_lang.as_deref(), Some("ja"));
+        assert_eq!(cfg.translator, TranslatorMode::Online);
+
+        // "auto" → None (deteksi otomatis), bukan string "auto".
+        let args = CliArgs::parse(argv(&["--source-lang", "auto"])).unwrap();
+        assert!(args.to_engine_config().source_lang.is_none());
+
+        assert!(CliArgs::parse(argv(&["--translator", "google"])).is_err());
+    }
+
+    #[test]
+    fn selftest_flag_is_parsed() {
+        assert!(CliArgs::parse(argv(&["--selftest"])).unwrap().selftest);
+        assert!(CliArgs::parse(argv(&["--self-test"])).unwrap().selftest);
+        assert!(!CliArgs::parse(argv(&[])).unwrap().selftest);
+    }
+
+    #[test]
     fn defaults_match_engine_config() {
         let args = CliArgs::parse(argv(&[])).unwrap();
         assert_eq!(args.target, "id");
+        assert_eq!(args.source_lang, "auto");
+        assert_eq!(args.translator, TranslatorMode::Auto);
         assert_eq!(args.model_dir, "models");
         assert_eq!(args.profile, PerfProfile::Balanced);
         assert_eq!(args.source, AudioSourceMode::SystemLoopback);

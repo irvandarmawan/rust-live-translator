@@ -27,6 +27,10 @@ pub struct SubtitleEvent {
     pub timestamp_ms: u64,
     /// `true` jika terjemahan dilewati karena bahasa sumber == bahasa tujuan.
     pub is_skipped_translation: bool,
+    /// Backend yang menghasilkan terjemahan: `"ct2rs"`, `"online"`, `"mock"`,
+    /// `"skip"` (tidak perlu diterjemahkan), atau `"error"` (gagal — UI wajib
+    /// memberi peringatan, jangan menampilkan teks asli seolah terjemahan).
+    pub translation_engine: String,
 }
 
 impl SubtitleEvent {
