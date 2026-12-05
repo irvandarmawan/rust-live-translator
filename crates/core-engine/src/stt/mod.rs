@@ -186,6 +186,10 @@ impl SttEngine for WhisperSttEngine {
         params.set_audio_ctx(256);
         if let Some(lang) = &self.language {
             params.set_language(Some(lang));
+            // Bahasa sudah diketahui → lewati deteksi bahasa (hemat waktu).
+            params.set_detect_language(false);
+        } else {
+            params.set_detect_language(true);
         }
 
         self.state

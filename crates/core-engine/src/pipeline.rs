@@ -358,11 +358,27 @@ fn worker_stt(
 ) {
     while running.load(Ordering::Relaxed) {
         match seg_rx.recv_timeout(RECV_TIMEOUT) {
-            Ok(seg) => match stt.transcribe(&seg.samples_16k) {
-                Ok(res) if !res.is_empty() => send_drop_oldest(&res_tx, &res_rx, res),
-                Ok(_) => { /* bising/kosong — lewati */ }
-                Err(e) => eprintln!("[worker-stt] transkripsi gagal: {e}"),
-            },
+            Ok(seg) => {
+                let audio_ms = seg.duration_ms();
+                let t = std::time::Instant::now();
+                match stt.transcribe(&seg.samples_16k) {
+                    Ok(res) if !res.is_empty() => {
+                        let stt_ms = t.elapsed().as_millis();
+                        eprintln!(
+                            "[stt] {audio_ms}ms audio → {stt_ms}ms inferensi ({} char)",
+                            res.text.chars().count()
+                        );
+                        send_drop_oldest(&res_tx, &res_rx, res)
+                    }
+                    Ok(_) => {
+                        eprintln!(
+                            "[stt] {audio_ms}ms audio → {}ms (kosong/bising)",
+                            t.elapsed().as_millis()
+                        );
+                    }
+                    Err(e) => eprintln!("[worker-stt] transkripsi gagal: {e}"),
+                }
+            }
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -391,6 +407,7 @@ fn worker_translate(
             Err(RecvTimeoutError::Disconnected) => break,
         };
 
+        let t_tr = std::time::Instant::now();
         match translate_if_needed(
             translator,
             &stt.text,
@@ -398,6 +415,15 @@ fn worker_translate(
             &cfg.target_lang,
         ) {
             Ok((translated, skipped)) => {
+                if !skipped {
+                    eprintln!(
+                        "[tr] {} char '{}' → '{}' dalam {}ms",
+                        stt.text.chars().count(),
+                        truncate_for_log(&stt.text, 24),
+                        truncate_for_log(&translated, 24),
+                        t_tr.elapsed().as_millis()
+                    );
+                }
                 let engine = if skipped {
                     "skip".to_string()
                 } else {
@@ -444,6 +470,17 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Potong teks panjang untuk log (per `char`, aman multi-byte).
+fn truncate_for_log(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars).collect();
+        out.push('…');
+        out
+    }
 }
 
 #[cfg(test)]

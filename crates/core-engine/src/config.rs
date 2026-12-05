@@ -135,7 +135,7 @@ impl EngineConfig {
     /// ditimpa supaya tetap bisa dikontrol eksplisit.
     pub fn apply_profile_defaults(&mut self) {
         self.cpu_threads = match self.profile {
-            PerfProfile::UltraFast => 2,
+            PerfProfile::UltraFast => 8, // 20-core: 8 thread = sweet spot Whisper (~4.4s/segmen vs 12.7s @2 thread)
             PerfProfile::Balanced => 4,
             // Pakai semua core logis yang tersedia, minimal 4.
             PerfProfile::HighAccuracy => {

@@ -61,6 +61,14 @@ pub struct CliArgs {
     pub model_dir: String,
     pub profile: PerfProfile,
     pub source: AudioSourceMode,
+    /// Lama keheningan sebelum segmen dianggap selesai (ms).
+    pub silence_duration_ms: u32,
+    /// Durasi maksimum satu segmen sebelum paksa cut (ms).
+    pub max_segment_ms: u32,
+    /// Pre-roll sebelum ucapan terdeteksi (ms).
+    pub pre_roll_ms: u32,
+    /// Jumlah thread CPU untuk inferensi (`None` → ikuti profil).
+    pub cpu_threads: Option<usize>,
     /// `--dry-run` → cetak konfigurasi efektif lalu keluar (tanpa jendela/audio).
     pub dry_run: bool,
     /// `--selftest` → uji terjemahan 4 bahasa lalu keluar (tanpa jendela/audio).
@@ -77,6 +85,10 @@ impl Default for CliArgs {
             model_dir: cfg.model_dir.to_string_lossy().into_owned(),
             profile: cfg.profile,
             source: cfg.audio_source,
+            silence_duration_ms: cfg.silence_duration_ms,
+            max_segment_ms: cfg.max_segment_ms,
+            pre_roll_ms: cfg.pre_roll_ms,
+            cpu_threads: None,
             dry_run: false,
             selftest: false,
         }
@@ -105,6 +117,27 @@ impl CliArgs {
                 "--model-dir" => out.model_dir = take_value(&mut it, "--model-dir")?,
                 "--profile" => out.profile = parse_profile(&take_value(&mut it, "--profile")?)?,
                 "--source" => out.source = parse_source(&take_value(&mut it, "--source")?)?,
+                "--silence-duration-ms" => {
+                    out.silence_duration_ms = take_value(&mut it, "--silence-duration-ms")?
+                        .parse()
+                        .context("silence-duration-ms butuh integer")?;
+                }
+                "--max-segment-ms" => {
+                    out.max_segment_ms = take_value(&mut it, "--max-segment-ms")?
+                        .parse()
+                        .context("max-segment-ms butuh integer")?;
+                }
+                "--pre-roll-ms" => {
+                    out.pre_roll_ms = take_value(&mut it, "--pre-roll-ms")?
+                        .parse()
+                        .context("pre-roll-ms butuh integer")?;
+                }
+                "--cpu-threads" => {
+                    let val: usize = take_value(&mut it, "--cpu-threads")?
+                        .parse()
+                        .context("cpu-threads butuh integer")?;
+                    out.cpu_threads = Some(val);
+                }
                 "--dry-run" | "--list" => out.dry_run = true,
                 "--selftest" | "--self-test" => out.selftest = true,
                 "-h" | "--help" => {
@@ -131,9 +164,16 @@ impl CliArgs {
             translator: self.translator,
             profile: self.profile,
             audio_source: self.source,
+            silence_duration_ms: self.silence_duration_ms,
+            max_segment_ms: self.max_segment_ms,
+            pre_roll_ms: self.pre_roll_ms,
             ..Default::default()
         };
         cfg.apply_profile_defaults();
+        // CLI --cpu-threads menimpa default profil.
+        if let Some(threads) = self.cpu_threads {
+            cfg.cpu_threads = threads;
+        }
         cfg
     }
 }
@@ -432,6 +472,9 @@ fn main() -> Result<()> {
         println!("model_dir     = {}", cfg.model_dir.display());
         println!("profile       = {:?}", cfg.profile);
         println!("cpu_threads   = {}", cfg.cpu_threads);
+        println!("silence_ms    = {}", cfg.silence_duration_ms);
+        println!("max_seg_ms    = {}", cfg.max_segment_ms);
+        println!("pre_roll_ms   = {}", cfg.pre_roll_ms);
         println!("audio_source  = {:?}", cfg.audio_source);
         println!("audio_host    = {}", audio_capture::host_name());
         return Ok(());
